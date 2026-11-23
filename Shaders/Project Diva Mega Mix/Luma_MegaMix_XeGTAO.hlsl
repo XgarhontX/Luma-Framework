@@ -265,9 +265,9 @@ void GetViewport(Texture2D viewportTexture, out float2 viewportSize, out float2 
 
 GTAOConstants GetNDCToView(GTAOConstants c)
 {
-#if 0
+#if 0 // TODO: precompute using 0x14cc2b5ac
     // NDC to View (test)
-    float tanHalfFOV = tan(30 * XE_GTAO_PI_OVER_360);
+    float tanHalfFOV = tan(16.2319 * XE_GTAO_PI_OVER_360);
     float aspect = c.ViewportSize.x / c.ViewportSize.y;
     c.NDCToViewMul = float2(2.0, -2.0) * float2(aspect * tanHalfFOV, tanHalfFOV);
     c.NDCToViewAdd = float2(-1.0, 1.0) * float2(aspect * tanHalfFOV, tanHalfFOV);
@@ -317,6 +317,8 @@ float XeGTAO_ScreenSpaceToViewSpaceDepth(float x)
     // // 0.000166667 (1/6000)
     // // -0
     // // 0
+
+    // TODO: near=0x14cc2b5c0 & far=0x14cc2b770????
 
     // //"-cameraClipNear / (cameraClipFar - projDepth * (cameraClipFar - cameraClipNear)) * cameraClipFar"
     // x = 1 - x;
@@ -915,7 +917,7 @@ void XeGTAO_MainPassCS(uint2 pixCoord, float2 localNoise, const GTAOConstants co
 
         // float fogHScore = smoothstep(g_fog_height_params.y, g_fog_height_params.z, viewspaceZ) /* * g_fog_height_params.x */;
         // float fogSScore = smoothstep(g_fog_state_params.y, g_fog_state_params.z, viewspaceZ) /* * g_fog_state_params.x */;
-        // float fogHScore = saturate(InverseLerpFog(g_fog_height_params.y, g_fog_height_params.z, viewspaceZ)) * saturate(g_fog_height_params.x * 1.5);
+        // float fogHScore = saturate(InverseLerpFog(g_fog_height_params.y, g_fog_height_params.z, viewspaceZ)) * saturate(g_fog_height_params.x * 1.5); // TODO: e.g. Love is War, but we dont have access to PosY for height
         float fogSScore = saturate(InverseLerpFog(g_fog_state_params.y, g_fog_state_params.z, viewspaceZ)) * saturate(g_fog_state_params.x * 1.5);
         float fogScore = fogSScore/* max(fogHScore, fogSScore) */;
         fogScore = pow(fogScore, 0.777); // curve

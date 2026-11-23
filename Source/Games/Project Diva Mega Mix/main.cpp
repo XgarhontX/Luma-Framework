@@ -67,15 +67,6 @@ void OpenFilePath(const char* path)
    // System::OpenExplorerToFile(path);
 }
 
-namespace Jitter
-{
-   float2 GetJitter(int phases)
-   {
-      const uint temporal_frame = cb_luma_global_settings.FrameIndex % phases;
-      return float2(SR::HaltonSequence(temporal_frame, 2), SR::HaltonSequence(temporal_frame, 3));
-   }
-}
-
 bool IsModEnabled() {return custom_shaders_enabled || !ignore_indirect_upgraded_textures || !ignore_upgraded_samplers;}
 
 float FPSToMilliseconds(float fps) { return fps > 0 ? 1000.f / fps : 0.f; }
@@ -994,31 +985,156 @@ namespace CachedCB
 namespace MemoryHack
 {
    uintptr_t base;
-   uint32_t*  addr_puiGameLimit;
-   uintptr_t* addr_menuFlagPtr;
-   char*   addr_pvNameString;
-   uint32_t*  addr_pvID;
-   float_t*   addr_pvTimeSec;
-   float_t*   addr_pvTimeTotalSec;
+   uint32_t*  ptr_puiGameLimit;
+   uintptr_t* ptr_menuFlagPtr;
+   char*   ptr_pvNameString;
+   uint32_t*  ptr_pvID;
+   float_t*   ptr_pvTimeSec;
+   float_t*   ptr_pvTimeTotalSec;
 
+   // help from https://github.com/korenkonder/MMPlusMods/blob/194f5495a17f316b300acf0f97875033b18afd56/src/XSongPack/camera.cpp
+   float_t* ptr_CameraFovDegrees = nullptr; //+0xcc2b5ac
+   float_t* ptr_CameraRollDegrees = nullptr; //+0xcc2b5a8
+   float_t* ptr_CameraNearRaw = nullptr; //+0xcc2b5c0 TODO: idk, it's only a maybe.
+   float_t* ptr_CameraFarRaw = nullptr; //+0xcc2b770 TODO: idk, it's only a maybe.
+   
    void Init()
    {
       uintptr_t base = std::bit_cast<uintptr_t>(GetModuleHandleA("DivaMegaMix.exe"));
       if (base == 0) MessageBoxA(nullptr, "FATAL!\nFailed to get the base address of exe.", "Luma", MB_ICONERROR);
-      addr_puiGameLimit   = std::bit_cast<uint32_t*> (base + 0x14ABBB8);
-      addr_menuFlagPtr    = std::bit_cast<uintptr_t*>(base + 0x11481E8); //to object
-      addr_pvNameString   = std::bit_cast<char*>     (base + 0x12EF228); //failable
-      addr_pvID           = std::bit_cast<uint32_t*> (base + 0x12B6350); //there are also like 5 other addresses
-      addr_pvTimeSec      = std::bit_cast<float_t*>  (base + 0x12EF66C); //float
-      addr_pvTimeTotalSec = std::bit_cast<float_t*>  (base + 0x12EF668); //float
+      ptr_puiGameLimit      = std::bit_cast<uint32_t*> (base + 0x14ABBB8);
+      ptr_menuFlagPtr       = std::bit_cast<uintptr_t*>(base + 0x11481E8); // to object
+      ptr_pvNameString      = std::bit_cast<char*>     (base + 0x12EF228); // can fail
+      ptr_pvID              = std::bit_cast<uint32_t*> (base + 0x12B6350); // there are also like 5 other addresses
+      ptr_pvTimeSec         = std::bit_cast<float_t*>  (base + 0x12EF66C); // float
+      ptr_pvTimeTotalSec    = std::bit_cast<float_t*>  (base + 0x12EF668); // float
+      ptr_CameraFovDegrees  = std::bit_cast<float_t*>  (base + 0xCC2B5AC); // float
    }
 
    //from obj @ ptr
    bool IsMenu() 
    {
-      uintptr_t obj = *addr_menuFlagPtr;
+      uintptr_t obj = *ptr_menuFlagPtr;
       if (obj == 0) return false;
       return (*std::bit_cast<uint8_t*>(obj + 0x780) & 0x1) != 0;
+   }
+}
+
+namespace Jitter
+{
+   float2 GetJitter(int phases, bool is_scaled_by_res = false)
+   {
+      const uint temporal_frame = cb_luma_global_settings.FrameIndex % phases;
+      float2 jitter = float2(SR::HaltonSequence(temporal_frame, 2), SR::HaltonSequence(temporal_frame, 3));
+      if (is_scaled_by_res)
+      {
+         jitter.x /= RenderTracker::res_main_color_size.x;
+         jitter.y /= RenderTracker::res_main_color_size.y;
+      }
+      return jitter; // TODO: also store as variable for any other passes to use.
+   }
+
+   /*
+      TODO: trampoline main camera construct g_transform matrix.
+      
+      1402fac21 e8 8a 23        CALL       Camera_Construct-g_transform_Helper              undefined Camera_Construct-g_tra // TODO: call our own helper
+          1d 00
+
+      /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+                             **************************************************************
+                             *                          FUNCTION                          *
+                             **************************************************************
+                             undefined Camera_Construct-g_transform_Helper()
+                               assume GS_OFFSET = 0xff00000000
+             undefined         <UNASSIGNED>   <RETURN>
+                             Camera_Construct-g_transform_Helper             XREF[6]:     Camera_UpdateSub2:1402fac21(c), 
+                                                                                          FUN_1403e37b0:1403e3890(c), 
+                                                                                          FUN_1403e37b0:1403e38c3(c), 
+                                                                                          FUN_14041f200:14041f33d(c), 
+                                                                                          FUN_1404ccbc0:1404ccce3(c), 
+                                                                                          FUN_14058cff0:14058d0d1(c)  
+       1404ccfb0 4c 8d 41 34     LEA        R8,[RCX + 52] // param is pointer, and this function adds offset to the start of 3 matrices.
+       1404ccfb4 48 8d 51 64     LEA        RDX,[RCX + 0x64]
+       1404ccfb8 48 81 c1        ADD        RCX,164
+                 a4 00 00 00
+       1404ccfbf e9 1c ba        JMP        Camera_Construct-g_transform                     undefined Camera_Construct-g_tra // TODO: our own helper will do same offset, but then jump to our own function that does the jitter. (or just have helper do offset correctly)
+                 fc ff
+                             -- Flow Override: CALL_RETURN (CALL_TERMINATOR)
+
+      /////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
+
+
+                             **************************************************************
+                             * Sets Batch g_transforms[4]                                 *
+                             **************************************************************
+                             undefined Camera_Construct-g_transform()
+                               assume GS_OFFSET = 0xff00000000
+             undefined         <UNASSIGNED>   <RETURN>
+                             Camera_Construct-g_transform                    XREF[5]:     FUN_14049be70:14049bf29(c), 
+                                                                                          FUN_14049cd70:14049cf7a(c), 
+                                                                                          Camera_Construct-g_transform_Hel
+                                                                                          FUN_1404d4a70:1404d4c1c(c), 
+                                                                                          163dca710(*)  
+       1404989e0 48 83 ec 18 
+
+      void Camera_Construct-g_transform(float *param_1,float *param_2,float *param_3)
+      {
+        float fVar1;
+        float fVar2;
+        float fVar3;
+        
+        fVar1 = *param_2;
+        fVar2 = param_2[1];
+        fVar3 = param_2[2];
+        *param_1 = fVar1 * *param_3 + fVar2 * param_3[4] + fVar3 * param_3[8];
+        param_1[1] = fVar2 * param_3[5] + fVar1 * param_3[1] + fVar3 * param_3[9];
+        param_1[2] = fVar2 * param_3[6] + fVar1 * param_3[2] + fVar3 * param_3[10];
+        param_1[3] = fVar2 * param_3[7] + fVar1 * param_3[3] + fVar3 * param_3[0xb] + param_2[3];
+        fVar1 = param_2[4];
+        fVar2 = param_2[5];
+        fVar3 = param_2[6];
+        param_1[4] = fVar1 * *param_3 + fVar2 * param_3[4] + fVar3 * param_3[8];
+        param_1[5] = fVar2 * param_3[5] + fVar1 * param_3[1] + fVar3 * param_3[9];
+        param_1[6] = fVar2 * param_3[6] + fVar1 * param_3[2] + fVar3 * param_3[10];
+        param_1[7] = fVar2 * param_3[7] + fVar1 * param_3[3] + fVar3 * param_3[0xb] + param_2[7];
+        fVar1 = param_2[8];
+        fVar2 = param_2[9];
+        fVar3 = param_2[10];
+        param_1[8] = fVar1 * *param_3 + fVar2 * param_3[4] + fVar3 * param_3[8];
+        param_1[9] = fVar2 * param_3[5] + fVar1 * param_3[1] + fVar3 * param_3[9];
+        param_1[10] = fVar2 * param_3[6] + fVar1 * param_3[2] + fVar3 * param_3[10];
+        param_1[11] = fVar2 * param_3[7] + fVar1 * param_3[3] + fVar3 * param_3[0xb] + param_2[0xb];
+        fVar1 = param_2[13];
+        fVar2 = param_2[12];
+        fVar3 = param_2[14];
+        param_1[12] = fVar2 * *param_3 + fVar1 * param_3[4] + fVar3 * param_3[8];
+        param_1[13] = fVar1 * param_3[5] + fVar2 * param_3[1] + fVar3 * param_3[9];
+        param_1[14] = fVar1 * param_3[6] + fVar2 * param_3[2] + fVar3 * param_3[10];
+        param_1[15] = fVar1 * param_3[7] + fVar2 * param_3[3] + fVar3 * param_3[0xb] + param_2[0xf];
+        return;
+
+        // TODO: add jitter here
+        // float2 jitter = Jitter::GetJitter(8, true);
+        // for (int i = 0; i < 4; i++) {
+        //  g_transforms[0][i] += jitter.x * g_transforms[3][i];
+        //  g_transforms[1][i] += jitter.y * g_transforms[3][i];
+        // }
+              
+        return;
+      }
+    */
+
+   // TODO: mirror the above
+   void SetTransformWithJitter()
+   {
+      
+   }
+
+   void OnInit()
+   {
+      // TODO: get edit privilege from OS
+      // TODO: replace jmp to SetTransformWithJitter()
    }
 }
 
@@ -1082,11 +1198,11 @@ namespace IndividualPVTuning
       }
 
       //wait until first song played
-      if (is_first_song && MemoryHack::addr_pvNameString[0] == 0) return;
+      if (is_first_song && MemoryHack::ptr_pvNameString[0] == 0) return;
       is_first_song = false;
       
       //dirty? (should be right as the game starts loading new PV)
-      uint pv_id = is_disable_this_frame ? -1 : *MemoryHack::addr_pvID;
+      uint pv_id = is_disable_this_frame ? -1 : *MemoryHack::ptr_pvID;
       bool is_dirty = current_pv.id != pv_id;
 
       //prev backup
@@ -1148,7 +1264,7 @@ namespace IndividualPVTuning
       ImGui::NewLine();
 
       //0 terminated string
-      auto name_ptr = MemoryHack::addr_pvNameString;
+      auto name_ptr = MemoryHack::ptr_pvNameString;
       std::string name_str;
       for (int i = 0; i < 128; i++)
       {
@@ -1158,7 +1274,7 @@ namespace IndividualPVTuning
       }
 
       DrawColoredSubHeader("Current");
-      ImGui::Text("PV ID: %d", /*current_pv.id*/ *MemoryHack::addr_pvID);
+      ImGui::Text("PV ID: %d", /*current_pv.id*/ *MemoryHack::ptr_pvID);
       ImGui::Text("PV Name (maybe): %s", name_str.c_str());
 
       ImGui::NewLine();
@@ -1199,7 +1315,7 @@ namespace HighFPS
 
    bool IsReady()
    {
-      return MemoryHack::addr_puiGameLimit != nullptr && MemoryHack::addr_menuFlagPtr != nullptr;
+      return MemoryHack::ptr_puiGameLimit != nullptr && MemoryHack::ptr_menuFlagPtr != nullptr;
    }
 
    void OnLoad(reshade::api::effect_runtime* runtime)
@@ -1234,13 +1350,13 @@ namespace HighFPS
       if (!enabled || !IsReady()) return;
       uint32_t target = static_cast<uint32_t>(limit);
       if (menu_clamp && MemoryHack::IsMenu()) target = 60u;
-      *MemoryHack::addr_puiGameLimit = target; //no need for VirtualProtect
+      *MemoryHack::ptr_puiGameLimit = target; //no need for VirtualProtect
    }
 
    void Unpatch()
    {
       if (!IsReady()) return;
-      *MemoryHack::addr_puiGameLimit = 60u;
+      *MemoryHack::ptr_puiGameLimit = 60u;
    }
 }
 
@@ -1287,21 +1403,21 @@ namespace ProgressBar
       DrawColoredSubHeader("Progress");
 
       //ui progress bar
-      float progress_ratio_ui = *MemoryHack::addr_pvTimeSec / *MemoryHack::addr_pvTimeTotalSec;
+      float progress_ratio_ui = *MemoryHack::ptr_pvTimeSec / *MemoryHack::ptr_pvTimeTotalSec;
       ImGui::PushItemWidth(-FLT_MIN);
       ImGui::ProgressBar(progress_ratio_ui, ImVec2(-FLT_MIN, 0.0f));
       ImGui::PopItemWidth();
 
       //ui stats
-      ImGui::Text("Time: %.2f / %.2f s", *MemoryHack::addr_pvTimeSec, *MemoryHack::addr_pvTimeTotalSec);
-      ImGui::Text("Remaining: %.2f s", *MemoryHack::addr_pvTimeTotalSec - *MemoryHack::addr_pvTimeSec);
+      ImGui::Text("Time: %.2f / %.2f s", *MemoryHack::ptr_pvTimeSec, *MemoryHack::ptr_pvTimeTotalSec);
+      ImGui::Text("Remaining: %.2f s", *MemoryHack::ptr_pvTimeTotalSec - *MemoryHack::ptr_pvTimeSec);
    }
 
    void OnPresent()
    {
       if (ShaderDefineInfo::Get(ShaderDefineInfo::CUSTOM_PROGRESSBAR) == 0) return;
       progress_ratio_prev = progress_ratio;
-      progress_ratio = *MemoryHack::addr_pvTimeSec / *MemoryHack::addr_pvTimeTotalSec;
+      progress_ratio = *MemoryHack::ptr_pvTimeSec / *MemoryHack::ptr_pvTimeTotalSec;
       cb_luma_global_settings.GameSettings.ProgressBarRatio = progress_ratio > progress_ratio_prev ? progress_ratio : -1;
    }
 
