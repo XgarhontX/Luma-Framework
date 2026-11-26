@@ -99,7 +99,7 @@ namespace CB
       float SkinSpecular;
 
       float UITransparency;
-      float p1;
+      float RCAS;
       float p2;
       float p3;
    };

@@ -3,6 +3,7 @@
 SamplerState sampP : register(s0); // point (Original)
 SamplerState sampL : register(s1); // linear (Luma)
 Texture2D<float4> tex : register(t0);
+Texture2D<float2> tex_dummy_float2 : register(t0);
 
 Texture2D<float4> prev_texture : register(t1); // CUSTOM_PS4BLUR_1
 
@@ -17,6 +18,10 @@ cbuffer Quad : register(b0) // bound though unused
 // 3Dmigoto declarations
 #define cmp -
 #include "./common1.hlsl"
+
+#if CUSTOM_RCAS > 0
+  #include "../Includes/RCAS.hlsl"
+#endif
 
 float3 Saturation(float3 x, float s) {
   x = UCSTo(x, CS_BT709);
@@ -109,7 +114,7 @@ void main(
   float4 v1 : TEXCOORD0,
   out float4 o0 : SV_Target0
 #if CUSTOM_PS4BLUR_1 > 0
-  , out float3 o1 : SV_Target1 //r11b11g10f
+  , out float3 o1 : SV_Target1 // rgb10a2
 #endif
 #if CUSTOM_SEPARABLEUI > 0
   , out float4 o2 : SV_Target2 
@@ -117,7 +122,11 @@ void main(
 )
 {
   #if CUSTOM_SSAA == 0 || CUSTOM_SSAA_FILTER == 0
-    o0.xyzw = tex.Sample(sampP, v1.xy).xyzw;
+    #if CUSTOM_SSAA == 0 && CUSTOM_RCAS > 0
+      o0.xyzw = RCAS(v0.xy, float2(0,0), g_texel_size.zw, GS.RCAS, tex, tex_dummy_float2, 1, false, 0, false);
+    #else
+      o0.xyzw = tex.Sample(sampP, v1.xy).xyzw;
+    #endif
   #else
     #if CUSTOM_SSAA_FILTER == 1
       o0.xyzw = ResampleBox(v1.xy);
@@ -137,32 +146,37 @@ void main(
     o1.xyz = x; // save to prev
     float3 prev = prev_texture.Sample(sampP, v1.xy).xyz; // load prev
 
-    #if CUSTOM_PS4BLUR_1 == 1 // lerp ghosting
-      x = sqrt(lerp(x * x, prev * prev, GS.FrameBlendRatio)); //TODO: each scene can have a different blend factor... could it be stored in PV file?
+    prev = PQ_to_Linear(prev);
+    prev *= GS.TonemapperPeakCached; // denorm
 
-      // // really dumb fake "SMAA T2X"
-      // bool isEvenFrame = LumaSettings.FrameIndex % 2 == 0;
-      // if (isEvenFrame) {
-      //   x = sqrt((x * x + prev * prev) * 0.5); // avg
-      // } else {
-      //   x = prev;
-      // }
+    #if CUSTOM_PS4BLUR_1 == 1 // lerp ghosting
+      prev = EncodeIntermediate(prev);
+      x = sqrt(lerp(x * x, prev * prev, GS.FrameBlendRatio)); //TODO: each scene can have a different blend factor... could it be stored in PV file?
+      o1.xyz = DecodeIntermediate(o1.xyz);
     #elif CUSTOM_PS4BLUR_1 == 2 // horizontal interlacing
       float2 texSize = g_texel_size.zw;
       bool isEvenFrame = LumaSettings.FrameIndex % 2 == 0;
-      bool isEvenRow = floor(v1.y * texSize.y) % 2 == 0; 
-      if ((isEvenFrame && isEvenRow) || (!isEvenFrame && !isEvenRow)) {
-        // noop
-      } else {
-        x = prev;
-      }
-    #elif CUSTOM_PS4BLUR_1 == 3 // druken smear
-      x = pow(x, 2.2);
-      prev = pow(prev, 2.2);
+      bool isEvenRow = floor(v1.y * texSize.y) % 2 == 0;
+      if (!(isEvenFrame && isEvenRow) && !(!isEvenFrame && !isEvenRow)) x = EncodeIntermediate(prev);
+      o1.xyz = DecodeIntermediate(o1.xyz);
+    #elif CUSTOM_PS4BLUR_1 == 3 // druken smear (max payne 2 dream ahh)
       x = PerceptualLerp(float4(x, 1), float4(prev, 1), GS.FrameBlendRatio, 2.2).xyz;
-      x = pow(x, 1/2.2);
-      o1.xyz = x; // blur accumulate, max payne 2 dream ahh
+      o1.xyz = x;
+    #elif CUSTOM_PS4BLUR_1 == 4 // TAA accumulation
+      if (GS.FrameBlendRatio < 0) { // clear
+        o1.xyz = 0;
+      } else if (GS.FrameBlendRatio == 0) { // use accum
+        x = prev;
+        o1.xyz = prev;
+      } else { // do accum
+        prev += x * GS.FrameBlendRatio;
+        o1.xyz = prev;
+      }
     #endif
+
+    // Linear to PQ
+    o1.xyz /= GS.TonemapperPeakCached; // norm
+    o1.xyz = Linear_to_PQ(o1.xyz);
   #endif
 
   #if CUSTOM_SDR_1 == 1

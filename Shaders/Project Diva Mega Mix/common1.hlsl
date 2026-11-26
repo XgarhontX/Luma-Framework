@@ -769,18 +769,50 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
       // TODO: it blows since luminance is gamma encoded & orig perchannel is saturate().
       // hard to do hue shift without ruining instantly and too much PerChannelTonemapLuminanceReduction will make white too OP.
 
+#if CUSTOM_TONEMAP_BLOWOUTCURVE == 0
+      // setup: V1
+      float PCBlowoutLumaEnd = 2.016;
+      float PCBlowoutPerChannelEnd = 2.64;
+      float PCBlowoutPerChannelClip = 3.918;
+      float PCBlowoutPerChannel2ndEnd = 2.517;
+      float PCBlowoutPerChannel2ndStartRatio = 0.93;
+      float SatBookstInvSat = 0.790;
+#elif CUSTOM_TONEMAP_BLOWOUTCURVE == 1
+      // setup: V2
+      // float PCBlowoutLumaEnd = 0.414;
+      // float PCBlowoutPerChannelEnd = 3.922;
+      // float PCBlowoutPerChannelClip = 3.821;
+      // float PCBlowoutPerChannel2ndEnd = 9.299;
+      // float PCBlowoutPerChannel2ndStartRatio = 0.183;
+      // float SatBookstInvSat = 0.940;
+
+      float PCBlowoutLumaEnd = 0.414;
+      float PCBlowoutPerChannelEnd = 3.207;
+      float PCBlowoutPerChannelClip = 3.821;
+      float PCBlowoutPerChannel2ndEnd = 8.066;
+      float PCBlowoutPerChannel2ndStartRatio = 0.183;
+      float SatBookstInvSat = 0.940;
+#endif
+
+      // // // setup: DVS
+      // PCBlowoutLumaEnd = DVS1;
+      // PCBlowoutPerChannelEnd = DVS2;
+      // PCBlowoutPerChannelClip = DVS3;
+      // PCBlowoutPerChannel2ndEnd = DVS4;
+      // // PCBlowoutPerChannel2ndStartRatio = DVS5;
+      // // SatBookstInvSat = DVS6;
+
       //Per Channel Blowout (gradual)
       {
         float3 colorTS = color_scaled;
         float y = color_scaled_y;
 
-        const float p = 2.016f /* GS.PCBlowoutLumaEnd */; //peak
+        const float p = PCBlowoutLumaEnd; //peak
         float y1 = NeuTwo::Neutwo(y, p); //extended peak for smoother gradients.
         colorTS *= safeDivision(y1, y, 0);
 
-        const float end = 2.64f /* GS.PCBlowoutPerChannelEnd */;
-        colorTS = NeuTwo::PerChannel(colorTS, end, 3.918f /* GS.PCBlowoutPerChannelClip */); //per channel rolloff
-        colorTS = min(colorTS, end); //clamp clip
+        colorTS = NeuTwo::PerChannel(colorTS, PCBlowoutPerChannelEnd, PCBlowoutPerChannelClip); // per channel rolloff
+        colorTS = min(colorTS, PCBlowoutPerChannelEnd); //clamp clip
 
         #if CUSTOM_PCC_QUALITY == 0
           //set: chroma & hue only
@@ -802,12 +834,11 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
         float3 colorTS = color_scaled;
         float y = color_scaled_y;
 
-        const float p = 2.517f/* GS.PCBlowoutPerChannel2ndEnd */;
+        const float p = PCBlowoutPerChannel2ndEnd;
         float y1 = NeuTwo::Neutwo(y, p); 
         colorTS *= safeDivision(y1, y, 0);
 
-        const float end = p;
-        colorTS = ExponentialRollOff(colorTS, end * 0.93f /* GS.PCBlowoutPerChannel2ndStartRatio */, end);
+        colorTS = ExponentialRollOff(colorTS, p * PCBlowoutPerChannel2ndStartRatio, p);
 
         #if CUSTOM_PCC_QUALITY == 0
           //set: chroma & hue only
@@ -839,7 +870,7 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
       // color_scaled = CorrectPerChannelTonemapHiglightsDesaturation(color_scaled, DVS2, DVS1, CS_BT709);
       {
         float peakBrightness = 1.287;
-        float invSat = 0.790;
+        float invSat = SatBookstInvSat;
 
         float sourceChrominance = GetChrominance(color_scaled);
 
@@ -900,9 +931,6 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
     );
   #endif
 
-  // //Gamma Correction
-  // colorT = GammaCorrection_Linear(colorT);
-
   // HDR tonemap
   float p = GS.TonemapperPeakCached;
   float m = GS.TonemapperMaxExpectedCached;
@@ -917,6 +945,11 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
   #elif CUSTOM_TONEMAP_SCALING == 1
     float l = max(colorT.x, max(colorT.y, colorT.z)); //max channel
   #endif
+  
+  #if CUSTOM_HDRTONEMAPONSDR
+    colorT *= 3.8/4; // fudge better paper white for SDR Andy's
+  #endif
+
   float lT = HermiteSpline::HermiteSplineLuminanceRolloff(l, p, m); //REQUIRED HQ HermiteSpline!
   colorT *= safeDivision(lT, l, 0);
 

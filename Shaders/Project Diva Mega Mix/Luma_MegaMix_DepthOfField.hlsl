@@ -19,6 +19,14 @@ cbuffer PsCommon : register(b0)
 // g_dof_param 20, 8, 7, 8 (64 int4)
 }
 
+cbuffer CoolCBDof : register(b5) // fudge CPU-side https://www.desmos.com/calculator/br41ccc1il
+{
+    float radiusEnd;
+    float coverageConfidence;
+    float p0;
+    float p1;
+}
+
 #include "./Includes/Common.hlsl"
 
 #define COC_MAX 0.65 // vanilla faithful fudge (max kernel can handle @ 4k is about 0.65)
@@ -182,7 +190,7 @@ void Prefilter( // aka Downsample
   float wBL = saturate(cocBLAbs * 1/COC_MAX);
   float wBR = saturate(cocBRAbs * 1/COC_MAX);
 
-  #if BLUR_IN_LINEAR && CUSTOM_DOF_LUMAWEIGHTS
+  #if CUSTOM_DOF_LUMAWEIGHTS
     // Apply luma weights to reduce flickering. Inspired by goo.gl/j1fhLe goo.gl/mfuZ4h
     wTL *= 1 / (GetLuminance(cTL) + 1);
     wTR *= 1 / (GetLuminance(cTR) + 1);
@@ -280,9 +288,9 @@ void BokehSim0(
 
   // o0 = t_halfprev.Load(int3(v0.xy, 0)); // debug passthrough
   BokehSim(v0, v1, o0, false); // do BOKEH!
-  #if BLUR_IN_LINEAR
-    o0.xyz = pow(o0.xyz, 1 / 2.2);
-  #endif
+  // #if BLUR_IN_LINEAR // THIS IS THE BEST SPOT!!!
+  //   o0.xyz = pow(o0.xyz, 1 / 2.2);
+  // #endif
 }
 
 // https://github.com/keijiro/KinoBokeh/blob/master/Assets/Kino/Bokeh/Shader/Composition.cginc
@@ -346,9 +354,9 @@ void Upsample(
   float4 cs = t_color.Load(int3(v0.xy, 0));
   cs.xyz = abs(cs.xyz);
   cs.w = saturate(cs.w);
-  // #if BLUR_IN_LINEAR
-  //   cs.xyz = pow(cs.xyz, 2.2);
-  // #endif
+  #if BLUR_IN_LINEAR
+    cs.xyz = pow(cs.xyz, 2.2);
+  #endif
   o0 = cs;
 
   float depth = LinearizeDepth(t_depth.Load(int3(v0.xy, 0)));
@@ -358,8 +366,8 @@ void Upsample(
   // float4 cb = Sample9Tent(v1.xy, pixSizeHalf); // barely a diff
 
   // reconstruction cheese (AI helped)
-  float A = saturate(1-cb.a);
-  float3 B = cb.rgb / max(A, 1e-5);
+  float A = clamp(1-cb.a, 0.00001, 1);
+  float3 B = cb.rgb / A; // normalize
   // float A = cb.a;
   // float3 B = cb.rgb;
 
@@ -368,16 +376,14 @@ void Upsample(
   float radiusPixels = abs(coc) * COC_MAX * texSizeMain.y;
 
   // mask feather (AI helped)
-  const float radiusStart = 0.0; // fudge
-  const float radiusEnd = 16.0 * texSizeMain.y / 2160.0; // fudge, based on 4k
-  const float coverageConfidence = 0.5; // fudge
+  const float radiusStart = 0.0;
   float mask = smoothstep(radiusStart, radiusEnd, radiusPixels);
   mask *= smoothstep(0, coverageConfidence, A);
   float3 rgb = lerp(cs.rgb, B, mask);
   
   // out
-  // #if BLUR_IN_LINEAR
-  //   rgb = pow(rgb, 1/2.2);
-  // #endif
   o0 = half4(rgb, cs.a);
+  #if BLUR_IN_LINEAR
+    o0.xyz = pow(o0.xyz, 1/2.2);
+  #endif
 }

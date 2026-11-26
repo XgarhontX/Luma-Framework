@@ -18,8 +18,8 @@ SamplerState g_samplers_7__s : register(s7);
 Texture2D<float4> g_textures_0_ : register(t0); //color
 Texture2D<float4> g_textures_1_ : register(t1); //bloom
 Texture2D<float4> g_textures_2_ : register(t2); //512x1 Strip green to red
-Texture2D<float4> g_textures_4_ : register(t4); //4x4
-Texture2D<float4> g_textures_5_ : register(t5); //4x4
+Texture2D<float4> g_textures_4_ : register(t4); //optional lens flare, could be 256x256 512x512
+Texture2D<float4> g_textures_5_ : register(t5); //optional lens flare, could be 256x256 512x512
 Texture2D<float4> g_textures_7_ : register(t7); //4x4
 
 

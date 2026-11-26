@@ -65,7 +65,7 @@
 #define THIN_OCCLUDER_COMPENSATION 0 // Default 0.0 
 #define DENOISE_BLUR_BETA 0.00001 // Default 1.2
 #define LUMINANCE_DODGE 0.03
-#define MINIMUM_AO_OUTPUT 0.126 // 0.03
+#define MINIMUM_AO_OUTPUT 0.03 // 0.03
 
 #define XE_GTAO_PI 3.1415926535897932384626433832795
 #define XE_GTAO_PI_OVER_360 0.00872664625997
@@ -193,12 +193,19 @@ cbuffer Scene : register(b1)
   float4 g_foward_z_projection_row2 : packoffset(c77);
 }
 
-cbuffer Size : register(b0)
+cbuffer CoolCB : register(b0)
 {
     float2 SizeBase;
     float2 SizeBaseInv;
+
     float2 SizeHalf;
     float2 SizeHalfInv;
+
+    float2 NDCToViewMul;
+    float2 NDCToViewAdd;
+
+    float2 NDCToViewMul_x_PixelSize;
+    float2 p0;
 }
 
 SamplerState s0 : register(s0); //point 
@@ -265,22 +272,28 @@ void GetViewport(Texture2D viewportTexture, out float2 viewportSize, out float2 
 
 GTAOConstants GetNDCToView(GTAOConstants c)
 {
-#if 0 // TODO: precompute using 0x14cc2b5ac
-    // NDC to View (test)
-    float tanHalfFOV = tan(16.2319 * XE_GTAO_PI_OVER_360);
+#if 0
+    // by FOV
+    float fov = 32;
+    float tanFOV = tan(fov * XE_GTAO_PI_OVER_360);
     float aspect = c.ViewportSize.x / c.ViewportSize.y;
-    c.NDCToViewMul = float2(2.0, -2.0) * float2(aspect * tanHalfFOV, tanHalfFOV);
-    c.NDCToViewAdd = float2(-1.0, 1.0) * float2(aspect * tanHalfFOV, tanHalfFOV);
+    c.NDCToViewMul = float2(2.0, -2.0) * float2(aspect * tanFOV, tanFOV);
+    c.NDCToViewAdd = float2(-1.0, 1.0) * float2(aspect * tanFOV, tanFOV);
     c.NDCToViewMul_x_PixelSize = c.NDCToViewMul * c.ViewportPixelSize;
-#else
-    // NDC to View
+#elif 0
+    // By projection and view matrices
     float Pxx = dot(g_projection_view[0].xyz, g_view[0].xyz);
     float Pyy = dot(g_projection_view[1].xyz, g_view[1].xyz);
-    float tanHalfFovX = 1.0 / Pxx;
-    float tanHalfFovY = 1.0 / Pyy;
-    c.NDCToViewMul = float2(2.0, -2.0) * float2(tanHalfFovX, tanHalfFovY);
-    c.NDCToViewAdd = float2(-1.0, 1.0) * float2(tanHalfFovX, tanHalfFovY);
+    float tanFOVX = 1.0 / Pxx;
+    float tanFOVY = 1.0 / Pyy;
+    c.NDCToViewMul = float2(2.0, -2.0) * float2(tanFOVX, tanFOVY);
+    c.NDCToViewAdd = float2(-1.0, 1.0) * float2(tanFOVX, tanFOVY);
     c.NDCToViewMul_x_PixelSize = c.NDCToViewMul * c.ViewportPixelSize;
+#elif 1
+    // CPU calculated by using FOV
+    c.NDCToViewMul = NDCToViewMul;
+    c.NDCToViewAdd = NDCToViewAdd;
+    c.NDCToViewMul_x_PixelSize = NDCToViewMul_x_PixelSize;
 #endif
 
     return c;
@@ -527,7 +540,7 @@ void XeGTAO_ComputeViewspaceNormal(const uint2 pixCoord, const GTAOConstants con
     // if (pixCoord.x > DVS1) { outputNormal[pixCoord] = float4(0, 0, 0, 1); return; }
 
     float2 normalizedScreenPos = (pixCoord + 0.5.xx) * consts.ViewportPixelSize;
-    float2 sampleUV =            (pixCoord /* + 0.5.xx */) * consts.ViewportPixelSize;
+    float2 sampleUV =            (pixCoord + 0.5.xx) * consts.ViewportPixelSize;
 
     // Requires 32 bit!
     float4 valuesUL   = sourceViewspaceDepth32.GatherRed(depthSampler, sampleUV            );

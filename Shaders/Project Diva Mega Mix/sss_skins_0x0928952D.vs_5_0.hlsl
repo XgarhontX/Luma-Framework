@@ -314,6 +314,7 @@ void main(
   r0.w = rsqrt(r0.w);
   r3.xyz = r2.xyz * r0.www;
   o3.xyz = r2.xyz;
+  o3.w = 1;
 
   // View space position 
   r0.w = dot(r3.xyz, r0.xyz);
