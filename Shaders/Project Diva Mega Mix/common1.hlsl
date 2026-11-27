@@ -660,7 +660,9 @@ void Tonemap_ResolveComplexWithExposure(inout float3 colorT, inout float3 colorU
     return;
   #else
     colorT = Tonemap_Complex(colorT, v3, true, false); //tonemap
-    colorU *= Tonemap_Complex_GetExposure(0.46, 0.18, v3); //exposure
+
+    float exposure = Tonemap_Complex_GetExposure(0.46, 0.18, v3);
+    if (exposure > 0) colorU *= exposure; // case where curve is insane theshold / hard clip. // TODO: should we resample at with higher input? prob not worth compute.
   #endif
   return;
 }
@@ -710,21 +712,19 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
   // gamma decode
   colorT = DecodeIntermediate(max(0, colorT));
 
-  //y
+  // y
   float colorUy;
   float colorNy;
   float colorTy;
-  {
-    colorTy = GetLuminance(colorT, CS_BT709);
 
-    if (!isIVT1)
-    {
-      colorUy = GetLuminance(colorU, CS_BT709);
-      // colorNy = HermiteSpline::HermiteSplineLuminanceRolloff(colorUy, 1, 90); 
-      colorNy = colorUy / (colorUy + 1); // reinhard (like 99% same as Hermite)
-    }
+  colorTy = GetLuminance(colorT, CS_BT709);
+  if (!isIVT1)
+  {
+    colorUy = GetLuminance(colorU, CS_BT709);
+    colorNy = colorUy / (colorUy + 1); // reinhard
   }
 
+  // Upgrade
   if (isIVT1) {
     // inverse tonemap, skips colorU
     float colorTyBack = colorTy;
@@ -738,7 +738,10 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
     }
   } else {
     //Upgrade
-    {
+    { // TODO: del this bracket
+      float3 color_scaled;
+      float color_scaled_y;
+#if 0 // RenoDX UpgradeToneMap()
       float y_untonemapped = colorUy;
       float y_tonemapped = colorNy;
       float y_tonemapped_graded = colorTy;
@@ -754,8 +757,16 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
       }
 
       //apply ratio
-      float3 color_scaled = colorT * ratio;
-      float color_scaled_y = y_tonemapped_graded * ratio;
+      color_scaled = colorT * ratio;
+      color_scaled_y = y_tonemapped_graded * ratio;
+#else // Luma RestorePostProcess()
+      float3 colorN = colorU * (colorNy / colorUy);
+      color_scaled = RestorePostProcess(colorU, colorN, colorT, 0, true);
+      color_scaled = max(color_scaled, 0);
+      // color_scaled = abs(color_scaled);
+      color_scaled_y = GetLuminance(color_scaled, CS_BT709);
+#endif
+
 
       // debug to see if we can cram into LUT
       // #if TEST
@@ -786,6 +797,7 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
       // float PCBlowoutPerChannel2ndStartRatio = 0.183;
       // float SatBookstInvSat = 0.940;
 
+      // setup: V2.1 slightly stronger blowout
       float PCBlowoutLumaEnd = 0.414;
       float PCBlowoutPerChannelEnd = 3.207;
       float PCBlowoutPerChannelClip = 3.821;
@@ -794,13 +806,13 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
       float SatBookstInvSat = 0.940;
 #endif
 
-      // // // setup: DVS
+      // // setup: DVS
       // PCBlowoutLumaEnd = DVS1;
       // PCBlowoutPerChannelEnd = DVS2;
       // PCBlowoutPerChannelClip = DVS3;
       // PCBlowoutPerChannel2ndEnd = DVS4;
-      // // PCBlowoutPerChannel2ndStartRatio = DVS5;
-      // // SatBookstInvSat = DVS6;
+      // PCBlowoutPerChannel2ndStartRatio = DVS5;
+      // SatBookstInvSat = DVS6;
 
       //Per Channel Blowout (gradual)
       {
@@ -866,7 +878,7 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
         );
       #endif
 
-      // save in post ahh sat boost to better match highlights
+      // "save in post" ahh sat boost to better match highlights
       // color_scaled = CorrectPerChannelTonemapHiglightsDesaturation(color_scaled, DVS2, DVS1, CS_BT709);
       {
         float peakBrightness = 1.287;

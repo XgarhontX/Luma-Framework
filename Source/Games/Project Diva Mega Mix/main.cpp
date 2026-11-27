@@ -848,8 +848,8 @@ namespace MemoryHack
    float_t* ptr_CameraFovDegrees; //+cc2b5ac
    float_t* ptr_CameraRollDegrees; //+cc2b5a8
    
-   float_t* ptr_CameraNearRaw; //+cc2b5c0 TODO: idk, it's only a maybe.
-   float_t* ptr_CameraFarRaw; //+cc2b770 TODO: idk, it's only a maybe.
+   float_t* ptr_CameraNear; //+cc2b5c0
+   float_t* ptr_CameraFar; //+cc2b770
 
    float_t* ptr_AspectOffsetRight; //+cc2b5c8
    float_t* ptr_AspectOffsetLeft; //+cc2b5cc
@@ -886,8 +886,8 @@ namespace MemoryHack
       ptr_CameraLookAtCustomUpY = std::bit_cast<float_t*>     (base_game + 0xCC2B5E0);
       ptr_CameraLookAtCustomUpZ = std::bit_cast<float_t*>     (base_game + 0xCC2B5E4);
       ptr_CameraRollDegrees     = std::bit_cast<float_t*>     (base_game + 0xCC2B5A8);
-      ptr_CameraNearRaw         = std::bit_cast<float_t*>     (base_game + 0xCC2B5C0);
-      ptr_CameraFarRaw          = std::bit_cast<float_t*>     (base_game + 0xCC2B770);
+      ptr_CameraNear         = std::bit_cast<float_t*>     (base_game + 0xCC2B5C0);
+      ptr_CameraFar          = std::bit_cast<float_t*>     (base_game + 0xCC2B770);
       ptr_CameraFovDegrees      = std::bit_cast<float_t*>     (base_game + 0xCC2B5AC);
       ptr_CameraRollDegrees     = std::bit_cast<float_t*>     (base_game + 0xCC2B5A8);
       ptr_AspectOffsetRight     = std::bit_cast<float_t*>     (base_game + 0xCC2B5C8);
@@ -2889,7 +2889,8 @@ namespace XeGTAO // partial
          float2 NDCToViewAdd;
 
          float2 NDCToViewMul_x_PixelSize;
-         float2 p0;
+         float DepthNearInv;
+         float DepthFarInv;
       };
       CB cb_data = {};
       float cb_aspect;
@@ -3120,7 +3121,6 @@ namespace XeGTAO // partial
 
    namespace FoundResource
    {
-      // if > 0, everything else should have been found and created.
       uint2 size = { 0, 0 };
       bool IsSizeValid() { return size.x > 0 && size.y > 0; }
       
@@ -3227,19 +3227,25 @@ namespace XeGTAO // partial
          // Stage 1: Tonemap //
          //////////////////////
          // failed: still not found
-         if (RenderTracker::res_main_color_handle == 0) return false;
-         if (RenderTracker::res_main_depth_handle == 0) return false;
+         if (!RenderTracker::res_main_color) return false;
+         if (!RenderTracker::res_main_depth) return false;
          
-         ///////////////////////////////////////
-         // Stage 2: SSS for color, depth, cb //
-         ///////////////////////////////////////
-         // gatekeep: not relevant shader
-         if (!ShaderHashesLists::IsSSSSetupShader(ps)) return false;
+         /////////////////////////////////////////////
+         // Stage 2: Main draw for color, depth, cb //
+         /////////////////////////////////////////////
+         // gatekeep: not relevant
+         if (!RenderTracker::IsMainColorBeingOrHasBeenDrawnTo()) return false; // too early
+         if (TonemapInfo::GetIsDrawnTonemapOrFinal(cb_luma_global_settings.GameSettings.TonemapInfo)) return false; // too late
     
          // get DSV and RTV0 from original draw
          ComPtr<ID3D11DepthStencilView> dsv = nullptr;
          ComPtr<ID3D11RenderTargetView> rtv = nullptr;
          native_device_context->OMGetRenderTargets(1, rtv.put(), dsv.put());
+         if (!rtv || !dsv) return false;
+
+         // Scene CB1
+         native_device_context->PSGetConstantBuffers(1, 1, FoundResource::SceneCB::cb.put());
+         if (!FoundResource::SceneCB::cb) return false;
          
          // get res from DSV & RTV
          ComPtr<ID3D11Resource> depth_res = nullptr;
@@ -3248,10 +3254,11 @@ namespace XeGTAO // partial
          rtv->GetResource(color_res.put());
 
          // failed: color_res != FoundResource::correct_main_color_res_handle (i.e. X Song Pack HQ Mirrored World Reflections)
-         if (reinterpret_cast<uint64_t>(color_res.get()) != RenderTracker::res_main_color_handle) return false;
+         auto color_res_handle = reinterpret_cast<uint64_t>(color_res.get());
+         if (!MSAA::IsDrawing() && color_res_handle != RenderTracker::res_main_color_handle) return false;
+         else if (color_res_handle != reinterpret_cast<uint64_t>(MSAA::Resources::color_tex.get())) return false; // TODO: stop subservient to MSAA
 
          // Depth
-         ASSERT_MSG(depth_res.get() == RenderTracker::res_main_depth.get(), "XeGTAO::TrySetFromViews() depth_res != ResourceTracker::res_main_depth"); // validate with RenderTracker
          FoundResource::Depth::res.attach(depth_res.detach());
          {
             // create our own SRV from RES
@@ -3260,7 +3267,7 @@ namespace XeGTAO // partial
             srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
             srv_desc.Texture2D.MipLevels = 1;
             
-            auto hr0 = native_device->CreateShaderResourceView(FoundResource::Depth::res.get(), &srv_desc, FoundResource::Depth::srv.put());
+            auto hr0 = native_device->CreateShaderResourceView(RenderTracker::res_main_depth.get(), &srv_desc, FoundResource::Depth::srv.put());
             ASSERT_MSG(SUCCEEDED(hr0), "FoundResource Depth hr0");
          }
 
@@ -3271,33 +3278,18 @@ namespace XeGTAO // partial
             D3D11_RENDER_TARGET_VIEW_DESC rtv_desc = {};
             rtv_desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
             rtv_desc.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-            auto hr0 = native_device->CreateRenderTargetView(FoundResource::Color::res.get(), &rtv_desc, FoundResource::Color::rtv.put());
+            auto hr0 = native_device->CreateRenderTargetView(RenderTracker::res_main_color.get(), &rtv_desc, FoundResource::Color::rtv.put());
             ASSERT_MSG(SUCCEEDED(hr0), "FoundResource Color hr0");
 
             D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
             srv_desc.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
             srv_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
             srv_desc.Texture2D.MipLevels = 1;
-            auto hr0a = native_device->CreateShaderResourceView(FoundResource::Color::res.get(), &srv_desc, FoundResource::Color::srv.put());
+            auto hr0a = native_device->CreateShaderResourceView(RenderTracker::res_main_color.get(), &srv_desc, FoundResource::Color::srv.put());
             ASSERT_MSG(SUCCEEDED(hr0a), "FoundResource Color hr0a");
 
-            // query for size (because game is 16:9 regardless of swapchain unless modded...)
-            D3D11_TEXTURE2D_DESC tex_desc = {};
-            ComPtr<ID3D11Texture2D> tex = nullptr;
-            auto hr1 = FoundResource::Color::res->QueryInterface(IID_PPV_ARGS(tex.put()));
-            ASSERT_MSG(SUCCEEDED(hr1), "FoundResource Color hr1");
-            
-            tex->GetDesc(&tex_desc);
-            FoundResource::size = { tex_desc.Width, tex_desc.Height };
-            ASSERT_MSG(FoundResource::size.x == RenderTracker::res_main_color_size.x && FoundResource::size.y == RenderTracker::res_main_color_size.y, "FoundResource size != RenderTracker main color size");
-            ASSERT_MSG(FoundResource::IsSizeValid(), "FoundResource size invalid");
+            FoundResource::size = { RenderTracker::res_main_color_size.x, RenderTracker::res_main_color_size.y };
          }
-
-         // Scene CB1
-         auto previous_cb_handle = FoundResource::SceneCB::cb.get() ? reinterpret_cast<uint64_t>(FoundResource::SceneCB::cb.get()) : 0;
-         native_device_context->PSGetConstantBuffers(1, 1, FoundResource::SceneCB::cb.put());
-         if (DEVELOPMENT && previous_cb_handle != 0 && previous_cb_handle != reinterpret_cast<uint64_t>(FoundResource::SceneCB::cb.get()))
-            ASSERT_MSG(FoundResource::SceneCB::cb.get() != nullptr, "FoundResource SceneCB changed to nullptr");
 
          // log
          reshade::log::message(reshade::log::level::info, std::format("XeGTAO::TrySetFromViews() FoundResource updated from shader {:08X} with size {}x{}", ps, FoundResource::size.x, FoundResource::size.y).c_str());
@@ -3308,7 +3300,7 @@ namespace XeGTAO // partial
       if (is_size_valid) CreatedResource::Create(native_device, native_device_context, cmd_list_data, device_data, FoundResource::size, ShaderDefineInfo::GetB(ShaderDefineInfo::XEGTAO_HALFRES));
       
       // success?
-      return is_size_valid && CreatedResource::initialized;
+      return CreatedResource::initialized;
    }
 
    bool TryDraw(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data, uint32_t ps, int main_color_index)
@@ -3378,6 +3370,8 @@ namespace XeGTAO // partial
          CreatedResource::cb_data.NDCToViewAdd.y = 1.0f * tanFOV;
          CreatedResource::cb_data.NDCToViewMul_x_PixelSize.x = CreatedResource::cb_data.NDCToViewMul.x * CreatedResource::cb_data.SizeBaseInv.x;
          CreatedResource::cb_data.NDCToViewMul_x_PixelSize.y = CreatedResource::cb_data.NDCToViewMul.y * CreatedResource::cb_data.SizeBaseInv.y;
+         CreatedResource::cb_data.DepthNearInv = 1.0f / *MemoryHack::ptr_CameraNear;
+         CreatedResource::cb_data.DepthFarInv = 1.0f / *MemoryHack::ptr_CameraFar;
          
          D3D11_MAPPED_SUBRESOURCE mapped_resource;
          native_device_context->Map(CreatedResource::cb.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped_resource);
@@ -5141,10 +5135,19 @@ namespace DepthOfField
 
       struct CB
       {
+         int2 sizeFull;
+         float2 sizeFullInv;
+         
+         int2 sizeHalf;
+         float2 sizeHalfInv;
+         
+         int2 sizeQuarter;
+         float2 sizeQuarterInv;
+
+         float aspectRatio;
+         float aspectRatioInv;
          float radiusEnd;
          float coverageConfidence;
-         float p0;
-         float p1;
       };
       ComPtr<ID3D11Buffer> cb = nullptr;
       
@@ -5156,10 +5159,12 @@ namespace DepthOfField
          quarter0_srv.reset(); quarter0_rtv.reset();
          cb.reset();
       }
-      
-      void Create(ID3D11Device* native_device)
+
+      // returns: is ready
+      bool Create(ID3D11Device* native_device)
       {
-         [[likely]] if (size.x != 0)  return;
+         [[likely]] if (size.x != 0) return true;
+         if (RenderTracker::res_main_color_size.x == 0 || RenderTracker::res_main_color_size.y == 0) return false;
 
          size.x = RenderTracker::res_main_color_size.x;
          size.y = RenderTracker::res_main_color_size.y;
@@ -5219,8 +5224,26 @@ namespace DepthOfField
             cb_desc.CPUAccessFlags = 0;
          
             CB cb_data = {}; // https://www.desmos.com/calculator/br41ccc1il
-            cb_data.radiusEnd = std::clamp(-24.08951f + 5.26172f * std::logf(size.y), 0.f, 16.f);
-            cb_data.coverageConfidence = std::clamp(-0.000138889f * size.y + 0.8f, 0.5f, 0.7f);
+            cb_data.radiusEnd = 16 * size.y / 2160.f; //std::clamp(-24.08951f + 5.26172f * std::logf(size.y), 0.f, 16.f);
+            cb_data.coverageConfidence = std::clamp(-0.000138889f * size.y + 0.8f, 0.5f, 0.7f); // unused
+            
+            cb_data.sizeFull.x = size.x;
+            cb_data.sizeFull.y = size.y;
+            cb_data.sizeFullInv.x = 1.f / size.x;
+            cb_data.sizeFullInv.y = 1.f / size.y;
+
+            cb_data.aspectRatio = static_cast<float>(size.x) / static_cast<float>(size.y);
+            cb_data.aspectRatioInv = static_cast<float>(size.y) / static_cast<float>(size.x);
+
+            cb_data.sizeHalf.x = size_half.x;
+            cb_data.sizeHalf.y = size_half.y;
+            cb_data.sizeHalfInv.x = 1.f / size_half.x;
+            cb_data.sizeHalfInv.y = 1.f / size_half.y;
+            
+            cb_data.sizeQuarter.x = size_quarter.x;
+            cb_data.sizeQuarter.y = size_quarter.y;
+            cb_data.sizeQuarterInv.x = 1.f / size_quarter.x;
+            cb_data.sizeQuarterInv.y = 1.f / size_quarter.y;
 
             D3D11_SUBRESOURCE_DATA cb_init_data = { &cb_data, 0, 0 };
             auto hrcb = native_device->CreateBuffer(&cb_desc, &cb_init_data, cb.put());
@@ -5228,6 +5251,7 @@ namespace DepthOfField
          }
          
          reshade::log::message(reshade::log::level::info, std::format("DepthOfField: Created Resources for size {}x{}", tex_desc.Width, tex_desc.Height).c_str());
+         return true;
       }
    }
 
@@ -5293,11 +5317,8 @@ namespace DepthOfField
 
                result = DrawOrDispatchOverrideType::Replaced;
             }
-            else if (enabled == Enhanced)
+            else if (enabled == Enhanced && Resources::Create(native_device))
             {
-               // create resources
-               Resources::Create(native_device);
-
                // bind cb
                SetLumaConstantBuffers(native_device_context, cmd_list_data, device_data, reshade::api::shader_stage::pixel, LumaConstantBufferType::LumaSettings);
                native_device_context->PSSetConstantBuffers(5, 1, &Resources::cb);
@@ -8181,6 +8202,7 @@ namespace UserPresets
          bool  spotlights_enabled = true;
          DepthOfField::Enabled dof_enabled = DepthOfField::Enhanced;
          PictureInPicture::Enabled pip_enabled = PictureInPicture::Half;
+         bool tonemap = 1;
 
          void Apply()
          {
@@ -8227,6 +8249,8 @@ namespace UserPresets
 
             PictureInPicture::enabled = pip_enabled;
             reshade::set_config_value(nullptr, NAME, PictureInPicture::reshadesave_enabled, static_cast<int>(PictureInPicture::enabled));
+
+            ShaderDefineInfo::Set(ShaderDefineInfo::CUSTOM_HDRTONEMAPONSDR, tonemap);
          }
       };
 
@@ -8255,6 +8279,7 @@ namespace UserPresets
          preset.spotlights_enabled = false;
          preset.dof_enabled = DepthOfField::Vanilla;
          preset.pip_enabled = PictureInPicture::Off;
+         preset.tonemap = false;
          preset.Apply();
       }
 
@@ -9271,9 +9296,9 @@ public:
       {
          DrawColoredSubHeader("Insert a pass for indirect shadowing.");
 
-         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 1.f, 0.5f, 1.f));
-         ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Requires Future Tone PBR (primarily SSS) to initialize.");
-         ImGui::PopStyleColor();
+         // ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.f, 1.f, 0.5f, 1.f));
+         // ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Requires Future Tone PBR (primarily SSS) to initialize.");
+         // ImGui::PopStyleColor();
          
          if (ImGui::Checkbox("Enabled", &XeGTAO::enabled))
             reshade::set_config_value(runtime, NAME, XeGTAO::reshadesave_enabled, XeGTAO::enabled);
@@ -10085,22 +10110,21 @@ public:
       ImGui::PushID("###Tonemapper");
       if (DrawCollapsingHeaderEnabledColored("Tonemapper", ShaderDefineInfo::GetB(ShaderDefineInfo::CUSTOM_HDRTONEMAPONSDR) || !is_sdr))
       {         
-         DrawColoredSubHeader("Enhanced Bezold-Brucke shift / blowout for tonemapping.");
+         DrawColoredSubHeader("Enhanced Bezold-Brucke Hue Shift & Blowout.");
 
          ImGui::BeginDisabled(is_sdr && !ShaderDefineInfo::GetB(ShaderDefineInfo::CUSTOM_HDRTONEMAPONSDR));
-         ShaderDefineInfo::UIDropDown(ShaderDefineInfo::CUSTOM_TONEMAP_BLOWOUTCURVE, "Tonemap Blowout Curve",{ "Stronger (Legacy)", "Enhanced Faithful" },"Replaces final brick-wall clamp with curves to blowout & hue shift color."
+         ShaderDefineInfo::UIDropDown(ShaderDefineInfo::CUSTOM_TONEMAP_BLOWOUTCURVE, "Tonemap Blowout Curve",{ "Stronger (Legacy)", "Enhanced Faithful" },"Replaces final brick-wall clamp with curves to smoothly blowout & hue shift color."
                                                                                                                                                                                  "\nThe biggest improvement is teal, i.e. Miku's hair."
                                                                                                                                                                                  "\n"
                                                                                                                                                                                  "\n[Stronger]"
-                                                                                                                                                                                 "\nEspecially purple -> pink & red -> yellow,"
+                                                                                                                                                                                 "\nEspecially red -> pink & red -> yellow,"
                                                                                                                                                                                  "\nbright colors turn pale faster."
                                                                                                                                                                                  "\n"
                                                                                                                                                                                  "\n[Enhanced Faithful]"
                                                                                                                                                                                  "\nMore stringent to shift like original,");
          ImGui::EndDisabled();
 
-         if (is_sdr) ShaderDefineInfo::UIToggleCheckmark(ShaderDefineInfo::CUSTOM_HDRTONEMAPONSDR, "Allow Use In SDR", "Use the new HDR Tonemap with in SDR."
-                                                                                                                                     "\nThe only downside is that purposeful hard clip / posterized grading will be ruined.");
+         if (is_sdr) ShaderDefineInfo::UIToggleCheckmark(ShaderDefineInfo::CUSTOM_HDRTONEMAPONSDR, "Allow Use In SDR", "Use the new tonemap also in SDR.", false);
       }
       ImGui::PopID();
       
@@ -10467,17 +10491,17 @@ public:
       // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
       if (UserSettingsMisc::imgui_show_advanced && ImGui::CollapsingHeader("(Debug) Camera Stuff"))
       {
-         DrawColoredSubHeader("Readouts of CPU-side variables for the main camera.");
+         DrawColoredSubHeader("Readouts of variables for the main camera.");
 
          float3 camera_pos = float3(*MemoryHack::ptr_CameraPosX, *MemoryHack::ptr_CameraPosY, *MemoryHack::ptr_CameraPosZ);
-         ImGui::InputFloat3("Position", &camera_pos.x, "%.6f", ImGuiInputTextFlags_ReadOnly);
+         ImGui::InputFloat3("World: Position", &camera_pos.x, "%.6f", ImGuiInputTextFlags_ReadOnly);
          
          float3 camera_target = float3(*MemoryHack::ptr_CameraTargetX, *MemoryHack::ptr_CameraTargetY, *MemoryHack::ptr_CameraTargetZ);
-         ImGui::InputFloat3("Target", &camera_target.x, "%.6f", ImGuiInputTextFlags_ReadOnly);
+         ImGui::InputFloat3("World: Target", &camera_target.x, "%.6f", ImGuiInputTextFlags_ReadOnly);
 
          float3 camera_dir = float3(camera_target.x - camera_pos.x, camera_target.y - camera_pos.y, camera_target.z - camera_pos.z);
          float camera_dist = sqrtf(camera_dir.x * camera_dir.x + camera_dir.y * camera_dir.y + camera_dir.z * camera_dir.z);
-         ImGui::InputFloat("Distance", &camera_dist, 0.f, 0.f, "%.6f", ImGuiInputTextFlags_ReadOnly);
+         ImGui::InputFloat("Target Distance", &camera_dist, 0.f, 0.f, "%.6f", ImGuiInputTextFlags_ReadOnly);
 
          ImGui::NewLine();
          
@@ -10499,11 +10523,13 @@ public:
 
          ImGui::NewLine();
          
-         ImGui::InputFloat("Roll", MemoryHack::ptr_CameraRollDegrees, 0.f, 0.f, "%.4f*", ImGuiInputTextFlags_ReadOnly);
-         ImGui::InputFloat("FOV", MemoryHack::ptr_CameraFovDegrees, 0.f, 0.f, "%.4f*", ImGuiInputTextFlags_ReadOnly);
+         ImGui::InputFloat("Roll", MemoryHack::ptr_CameraRollDegrees, 0.f, 0.f, "%.4f Degrees", ImGuiInputTextFlags_ReadOnly);
+         ImGui::InputFloat("FOV", MemoryHack::ptr_CameraFovDegrees, 0.f, 0.f, "%.4f Degrees", ImGuiInputTextFlags_ReadOnly);
 
-         float2 camera_nearfar = float2(*MemoryHack::ptr_CameraNearRaw, *MemoryHack::ptr_CameraFarRaw);
-         ImGui::InputFloat2("Near/Far (unsure)", &camera_nearfar.x, "%.4f", ImGuiInputTextFlags_ReadOnly);
+         float2 camera_nearfar = float2(*MemoryHack::ptr_CameraNear, *MemoryHack::ptr_CameraFar);
+         ImGui::InputFloat2("World: Near/Far", &camera_nearfar.x, "%.4f", ImGuiInputTextFlags_ReadOnly);
+         float2 camera_nearfar_inv = float2(1.f / camera_nearfar.x, 1.f / camera_nearfar.y);
+         ImGui::InputFloat2("World: Near/Far Inv", &camera_nearfar_inv.x, "%.6f", ImGuiInputTextFlags_ReadOnly);
 
          ImGui::NewLine();
 
@@ -10511,7 +10537,7 @@ public:
          ImGui::InputFloat4("Aspect Offset (R/L/D/U)", &camera_aspect_offset.x, "%.4f", ImGuiInputTextFlags_ReadOnly);
 
          ImGui::NewLine();
-         DrawColoredSubHeader("Readouts of CPU-side matrices (that will be uploaded to GPU) for the main camera.");
+         DrawColoredSubHeader("Readouts of matrices (left-handed) for the main camera.");
 
          // ImGui::NewLine();
          // ImGui::InputFloat4("View 0", &Camera::mat_view.m00, "%.6f", ImGuiInputTextFlags_ReadOnly);

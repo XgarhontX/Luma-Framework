@@ -82,7 +82,7 @@ void main(
   // colorUntonemapped *= r1.x; //exposure
   r0.xyz = r1.xxx * r0.xyz;
   #if CUSTOM_SDR_1
-    r0.xyz = min(float3(0.959999979), r0.xyz); // eww, but it deglows
+    r0.xyz = min(0.959999979, r0.xyz); // eww, but it deglows
   #endif
 
   colorUntonemapped = r0.xyz;

@@ -59,7 +59,7 @@ void main(
 
   //bloom or not
   #if CUSTOM_SDR_1
-    r0.xyz = min(float3(0.959999979), r0.xyz); // eww, but it deglows
+    r0.xyz = min(0.959999979, r0.xyz); // eww, but it deglows
   #endif
   r0.w = cmp(0 < v3.z);
   r0.xyz = r0.www ? r0.xyz : r1.xyz;

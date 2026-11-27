@@ -21,10 +21,19 @@ cbuffer PsCommon : register(b0)
 
 cbuffer CoolCBDof : register(b5) // fudge CPU-side https://www.desmos.com/calculator/br41ccc1il
 {
+    int2 sizeFull;
+    float2 sizeFullInv;
+
+    int2 sizeHalf;
+    float2 sizeHalfInv;
+
+    int2 sizeQuarter;
+    float2 sizeQuarterInv;
+
+    float aspectRatioCB;
+    float aspectRatioInvCB;
     float radiusEnd;
-    float coverageConfidence;
-    float p0;
-    float p1;
+    float coverageConfidence; // unused
 }
 
 #include "./Includes/Common.hlsl"
@@ -142,10 +151,10 @@ void Prefilter( // aka Downsample
   out float4 o0 : SV_Target0 // half res rgba16f
 )
 {
-  float2 texSizeMain = LumaSettings.RenderSize;
-  float2 pixSizeMain = LumaSettings.RenderInvSize;
-  float2 texSizeHalf = LumaSettings.RenderSize / 2;
-  float2 pixSizeHalf = LumaSettings.RenderInvSize * 2;
+  float2 texSizeMain = sizeFull;
+  float2 pixSizeMain = sizeFullInv;
+  float2 texSizeHalf = sizeHalf;
+  float2 pixSizeHalf = sizeHalfInv;
   uint2  pixPosHalf  = (uint2)v0.xy;
   uint2  pixPosMain  = pixPosHalf * 2;
 
@@ -215,13 +224,13 @@ void Prefilter( // aka Downsample
 // https://github.com/keijiro/KinoBokeh/blob/master/Assets/Kino/Bokeh/Shader/DiskKernel.cginc
 void BokehSim(float4 v0, float4 v1, out float4 o0, bool is2ndPass)
 {
-  float2 texSizeMain = LumaSettings.RenderSize;
-  float2 pixSizeMain = LumaSettings.RenderInvSize;
-  float2 texSizeHalf = LumaSettings.RenderSize / 2;
-  float2 pixSizeHalf = LumaSettings.RenderInvSize * 2;
+  float2 texSizeMain = sizeFull;
+  float2 pixSizeMain = sizeFullInv;
+  float2 texSizeHalf = sizeHalf;
+  float2 pixSizeHalf = sizeHalfInv;
   uint2  pixPosHalf  = (uint2)v0.xy;
   uint2  pixPosMain  = pixPosHalf * 2;
-  float  aspectRatioInv = texSizeMain.y / texSizeMain.x;
+  float  aspectRatioInv = aspectRatioInvCB;
 
   // center
   float4 samp0 = t_halfprev.SampleLevel(s_point, v1.xy, 0); // TODO: point or linear?
@@ -281,10 +290,10 @@ void BokehSim0(
   out float4 o0 : SV_Target0
 )
 {
-  float2 texSizeMain = LumaSettings.RenderSize;
-  float2 pixSizeMain = LumaSettings.RenderInvSize;
-  float2 texSizeHalf = LumaSettings.RenderSize / 2;
-  float2 pixSizeHalf = LumaSettings.RenderInvSize * 2;
+  float2 texSizeMain = sizeFull;
+  float2 pixSizeMain = sizeFullInv;
+  float2 texSizeHalf = sizeHalf;
+  float2 pixSizeHalf = sizeHalfInv;
 
   // o0 = t_halfprev.Load(int3(v0.xy, 0)); // debug passthrough
   BokehSim(v0, v1, o0, false); // do BOKEH!
@@ -319,7 +328,7 @@ void BokehSim1(
   out float4 o0 : SV_Target0
 )
 {
-  float2 pixSizeHalf = LumaSettings.RenderInvSize * 2;
+  float2 pixSizeHalf = sizeHalfInv;
 
   o0 = Sample9Tent(v1.xy, pixSizeHalf); // expand blur, so reconstruct is easier
 }
@@ -330,7 +339,7 @@ void BokehSim2(
   out float4 o0 : SV_Target0
 )
 {
-  float2 pixSizeQuarter = LumaSettings.RenderInvSize * 4;
+  float2 pixSizeQuarter = sizeQuarterInv;
 
   o0 = Sample9Tent(v1.xy, pixSizeQuarter); // expand blur, so reconstruct is easier
 }
@@ -343,19 +352,20 @@ void Upsample(
   out float4 o0 : SV_Target0
 ) 
 {
-  float2 texSizeMain = LumaSettings.RenderSize;
-  float2 pixSizeMain = LumaSettings.RenderInvSize;
-  float2 texSizeHalf = LumaSettings.RenderSize / 2;
-  float2 pixSizeHalf = LumaSettings.RenderInvSize * 2;
-  uint2  pixPosMain  = (uint2)v0.xy;
-  uint2  pixPosHalf  = pixPosMain * 2;
+  float2 texSizeMain = sizeFull;
+  float2 pixSizeMain = sizeFullInv;
+  float2 texSizeHalf = sizeHalf;
+  float2 pixSizeHalf = sizeHalfInv;
+  uint2  pixPosHalf  = (uint2)v0.xy;
+  uint2  pixPosMain  = pixPosHalf * 2;
+  float  aspectRatioInv = aspectRatioInvCB;
 
   // center
   float4 cs = t_color.Load(int3(v0.xy, 0));
   cs.xyz = abs(cs.xyz);
   cs.w = saturate(cs.w);
   #if BLUR_IN_LINEAR
-    cs.xyz = pow(cs.xyz, 2.2);
+    cs.xyz = pow(cs.xyz, 2.2); // everyone say to blend in gamma, but it's causing a visible line at plane border if gamma
   #endif
   o0 = cs;
 
@@ -366,9 +376,9 @@ void Upsample(
   // float4 cb = Sample9Tent(v1.xy, pixSizeHalf); // barely a diff
 
   // reconstruction cheese (AI helped)
-  float A = clamp(1-cb.a, 0.00001, 1);
-  float3 B = cb.rgb / A; // normalize
-  // float A = cb.a;
+  float A = saturate(1 - cb.a);
+  float3 B = safeDivision(cb.rgb, A, 1); // normalize
+  // float A = cb.a; // if we precompute this before blur is done, it can get ugly?
   // float3 B = cb.rgb;
 
   // mimic Prefilter coc as best as possible (AI helped)
@@ -377,8 +387,8 @@ void Upsample(
 
   // mask feather (AI helped)
   const float radiusStart = 0.0;
-  float mask = smoothstep(radiusStart, radiusEnd, radiusPixels);
-  mask *= smoothstep(0, coverageConfidence, A);
+  float mask = smoothstep(radiusStart, radiusEnd /* 16.0 * texSizeMain.y / 2160.0 */, radiusPixels);
+  mask *= smoothstep(0, /* coverageConfidence */ 0.46, A);
   float3 rgb = lerp(cs.rgb, B, mask);
   
   // out

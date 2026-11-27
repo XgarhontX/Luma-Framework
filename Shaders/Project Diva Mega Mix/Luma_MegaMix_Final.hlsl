@@ -20,7 +20,8 @@ cbuffer Quad : register(b0) // bound though unused
 #include "./common1.hlsl"
 
 #if CUSTOM_RCAS > 0
-  #include "../Includes/RCAS.hlsl"
+  // #include "../Includes/RCAS.hlsl"
+  #include "./Includes/Sharpening.hlsl"
 #endif
 
 float3 Saturation(float3 x, float s) {
@@ -123,7 +124,7 @@ void main(
 {
   #if CUSTOM_SSAA == 0 || CUSTOM_SSAA_FILTER == 0
     #if CUSTOM_SSAA == 0 && CUSTOM_RCAS > 0
-      o0.xyzw = RCAS(v0.xy, float2(0,0), g_texel_size.zw, GS.RCAS, tex, tex_dummy_float2, 1, false, 0, false);
+      o0.xyzw = RCAS(v1.xy, LumaSettings.RenderInvSize, GS.RCAS, sampP, tex);
     #else
       o0.xyzw = tex.Sample(sampP, v1.xy).xyzw;
     #endif

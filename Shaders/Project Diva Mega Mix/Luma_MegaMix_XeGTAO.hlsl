@@ -205,7 +205,8 @@ cbuffer CoolCB : register(b0)
     float2 NDCToViewAdd;
 
     float2 NDCToViewMul_x_PixelSize;
-    float2 p0;
+    float  DepthNearInv;
+    float  DepthFarInv;
 }
 
 SamplerState s0 : register(s0); //point 
@@ -319,25 +320,8 @@ float XeGTAO_ClampDepth(float depth)
 
 float XeGTAO_ScreenSpaceToViewSpaceDepth(float x)
 {
-    // x = DVS4 / x;
-    // x = 0.1 / x;
-    // x = 1 / x;
-
-    x = rcp(x * 19.9998 + 0.000166667);
-    // x = 20 / (x * 19.9998 + 0.000166667);
-    // // from DoF
-    // // 19.9998 (1/0.05)
-    // // 0.000166667 (1/6000)
-    // // -0
-    // // 0
-
-    // TODO: near=0x14cc2b5c0 & far=0x14cc2b770????
-
-    // //"-cameraClipNear / (cameraClipFar - projDepth * (cameraClipFar - cameraClipNear)) * cameraClipFar"
-    // x = 1 - x;
-    // float cameraClipNear = 0.1;
-    // float cameraClipFar = 1000.0;
-    // return -cameraClipNear / (cameraClipFar - x * (cameraClipFar - cameraClipNear)) * cameraClipFar;
+    // x = rcp(x * 19.9998 + 0.000166667);
+    x = rcp(x * DepthNearInv + DepthFarInv);
 
     return x;
 }
@@ -733,7 +717,7 @@ void XeGTAO_MainPassCS(uint2 pixCoord, float2 localNoise, const GTAOConstants co
 #endif
     // outWorkingAOTermAndEdges[pixCoord] = float2(edges, 1); return;
     // edges = sourceViewspaceNormal.SampleLevel(normalSampler, (pixCoord + float2(DVS9, DVS10)) * consts.ViewportPixelSize, 0).w;
-    [branch] if (viewspaceZ > DEPTH_LINEAR_MAX || g_chara_color1.w >= 0.9999) 
+    [branch] if (viewspaceZ > DEPTH_LINEAR_MAX || g_chara_color1.w >= 0.9999) // Paris Cinema Girl false pos since one character has while other doesnt
     {
         outWorkingAOTermAndEdges[pixCoord] = float2(1, edges); 
         return;
@@ -924,24 +908,37 @@ void XeGTAO_MainPassCS(uint2 pixCoord, float2 localNoise, const GTAOConstants co
 
 #if XEGTAO_FOG == 1
         // fog (decrease if fog is bright) (some material skip fog by g_shader_flags) (some materials use height color, while others depth, all by g_shader_flags)
-        float fogHLuma = GetLuminance(g_fog_height_color.xyz) * g_fog_height_color.w;
-        float fogDLuma = GetLuminance(g_fog_depth_color.xyz) * g_fog_depth_color.w;
-        float fogLuma = max(fogHLuma, fogDLuma);
+        // Love is War: g_fog_height_params = float4(1, -1, 0.2, 0.833333); g_fog_height_color = float4(0.2, 0.4, 0.75, 1);
+        
+        float3 pixCenterPosAdj = float3(pixCenterPos.xy, -pixCenterPos.z); // bruh
+        float worldY = dot(g_view_inverse[1], float4(pixCenterPosAdj, 1.0)); // view -> world Y coordinate
 
-        // float fogHScore = smoothstep(g_fog_height_params.y, g_fog_height_params.z, viewspaceZ) /* * g_fog_height_params.x */;
-        // float fogSScore = smoothstep(g_fog_state_params.y, g_fog_state_params.z, viewspaceZ) /* * g_fog_state_params.x */;
-        // float fogHScore = saturate(InverseLerpFog(g_fog_height_params.y, g_fog_height_params.z, viewspaceZ)) * saturate(g_fog_height_params.x * 1.5); // TODO: e.g. Love is War, but we dont have access to PosY for height
-        float fogSScore = saturate(InverseLerpFog(g_fog_state_params.y, g_fog_state_params.z, viewspaceZ)) * saturate(g_fog_state_params.x * 1.5);
-        float fogScore = fogSScore/* max(fogHScore, fogSScore) */;
-        fogScore = pow(fogScore, 0.777); // curve
-        fogScore *= fogLuma; // color
+        float fogHScore = 0;
+        if (g_fog_height_params.x > 0)
+        {
+            // float fogHLuma = GetLuminance(g_fog_height_color.xyz) * g_fog_height_color.w;
+            fogHScore = saturate((-worldY - g_fog_height_params.y) * g_fog_height_params.w);
+            fogHScore *= /* saturate */(g_fog_height_params.x /* * 1.5 */); // strength fudge
+            // fogHScore *= fogHLuma; // color
+        }
 
+        float fogSScore = 0;
+        if (g_fog_state_params.x > 0)
+        {
+            // float fogDLuma = GetLuminance(g_fog_depth_color.xyz) * g_fog_depth_color.w;
+            fogSScore = saturate(InverseLerpFog(g_fog_state_params.y, g_fog_state_params.z, viewspaceZ));
+            fogSScore *= /* saturate */(g_fog_state_params.x /* * 1.5 */); // strength fudge
+            // fogSScore *= fogDLuma; // color
+        }
+
+        float fogScore = max(fogHScore, fogSScore);
+        // fogScore = sqrt(fogScore);
+        fogScore = pow(fogScore, 0.225);
         visibility = max(visibility, fogScore);
 #endif
 
         // Depth fade
-        float depthFade = InverseLerp(DEPTH_LINEAR_MAX * 0.88, DEPTH_LINEAR_MAX, viewspaceZ);
-        depthFade = saturate(depthFade);
+        float depthFade = saturate(InverseLerp(DEPTH_LINEAR_MAX * 0.88, DEPTH_LINEAR_MAX, viewspaceZ));
         visibility = max(visibility, depthFade);
 
         // Final visibility
