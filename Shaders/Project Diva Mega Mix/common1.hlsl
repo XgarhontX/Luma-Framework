@@ -739,34 +739,13 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
   } else {
     //Upgrade
     { // TODO: del this bracket
-      float3 color_scaled;
-      float color_scaled_y;
-#if 0 // RenoDX UpgradeToneMap()
-      float y_untonemapped = colorUy;
-      float y_tonemapped = colorNy;
-      float y_tonemapped_graded = colorTy;
+      float3 color_scaled; // upgrade's output rgb
+      float color_scaled_y; // upgrade's output y
 
-      float ratio = 1.f;
-      if (y_untonemapped < y_tonemapped) {
-        ratio = y_untonemapped / y_tonemapped;
-      } else {
-        float y_delta = y_untonemapped - y_tonemapped;
-        y_delta = max(0, y_delta);  // Cleans up NaN
-        const float y_new = y_tonemapped_graded + y_delta;
-        ratio = y_tonemapped_graded > 0 ? (y_new / y_tonemapped_graded) : 0;
-      }
-
-      //apply ratio
-      color_scaled = colorT * ratio;
-      color_scaled_y = y_tonemapped_graded * ratio;
-#else // Luma RestorePostProcess()
       float3 colorN = colorU * (colorNy / colorUy);
       color_scaled = RestorePostProcess(colorU, colorN, colorT, 0, true);
       color_scaled = max(color_scaled, 0);
-      // color_scaled = abs(color_scaled);
       color_scaled_y = GetLuminance(color_scaled, CS_BT709);
-#endif
-
 
       // debug to see if we can cram into LUT
       // #if TEST
@@ -902,17 +881,17 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
       }
 
       //debug
-      #if CUSTOM_UPGRADE_DEBUG == 0
+      #if CUSTOM_UPGRADE_DEBUG == 0 // normal
         colorT = color_scaled;
-      #elif CUSTOM_UPGRADE_DEBUG == 1
+      #elif CUSTOM_UPGRADE_DEBUG == 1 // raw HDR
         colorT = colorU;
-      #elif CUSTOM_UPGRADE_DEBUG == 2
-        colorT = colorU * (y_tonemapped / GetLuminance(colorU, CS_BT709));
+      #elif CUSTOM_UPGRADE_DEBUG == 2 // tonemap neutral
+        colorT = colorN;
         colorT = max(0, colorT);
         colorT = EncodeIntermediate(colorT);
         return colorT;
-      #elif CUSTOM_UPGRADE_DEBUG == 3
-        colorT = colorT;
+      #elif CUSTOM_UPGRADE_DEBUG == 3 // graded unclamped
+        // colorT = colorT;
         colorT = max(0, colorT);
         colorT = EncodeIntermediate(colorT);
         return colorT;

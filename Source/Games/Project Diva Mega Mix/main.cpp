@@ -6,6 +6,8 @@
 // #define ENABLE_POST_DRAW_DISPATCH_CALLBACK 0
 // #define DISABLE_SWAPCHAIN_FLIP_MODEL 1
 #define MAX_SHADER_DEFINES_OVERRIDE 64
+#define ENABLE_NGX 1
+#define ENABLE_FIDELITY_SK 1
 #include "..\..\Core\core.hpp"
 
 #pragma comment(lib, "urlmon.lib") // TODO: safe for PR?
@@ -262,6 +264,8 @@ namespace RenderTracker // partial
    ComPtr<ID3D11DepthStencilView> res_main_depth_dsv; // our newly created
    uint64_t res_main_depth_handle = 0;
    uint2 res_main_depth_size = {}; // should be same as color
+
+   // TODO: MLAA tex, as this is a free rgba16f!
 
    ComPtr<ID3D11Resource> res_main_ui; // rgba16f (orig rgba8) that ui draws to
    ComPtr<ID3D11Texture2D> res_main_ui_tex;
@@ -672,7 +676,7 @@ namespace ShaderDefineInfo
          {"CUSTOM_SSAA_FILTER", '0', true, false, "SSAA downsample filter", 2},
          {"CUSTOM_HDRTONEMAPONSDR", '0', true, false, "Use new HDR tonemapping in SDR path.", 1},
          {"CUSTOM_ESM_DEPTH_NEW_SIZE", '0', true, false, "Reduce shadow map gaussian blur steps.", 9},
-         {"CUSTOM_ESM_DEPTH_FILTERREDUCE", '1', true, false, "Reduce shadow map gaussian blur steps.", 9},
+         {"CUSTOM_ESM_DEPTH_FILTERREDUCE", '0', true, false, "Reduce shadow map gaussian blur steps.", 9},
          {"CUSTOM_ESM_DEPTH_SIGMAINCREASE", '0', true, false, "Reduce shadow map gaussian blur steps.", 9},
          {"CUSTOM_ESM_COLOR_SIGMA", '4', true, false, "Reduce shadow map gaussian blur steps.", 9},
          {"CUSTOM_DWR_SIGMA", '4', true, false, "Duplicate World Reflections sigma.", 9},
@@ -845,7 +849,7 @@ namespace MemoryHack
    float_t* ptr_CameraLookAtCustomUpY; //+cc2b5e0
    float_t* ptr_CameraLookAtCustomUpZ; //+cc2b5e4
    
-   float_t* ptr_CameraFovDegrees; //+cc2b5ac
+   float_t* ptr_CameraFovVertDegrees; //+cc2b5ac
    float_t* ptr_CameraRollDegrees; //+cc2b5a8
    
    float_t* ptr_CameraNear; //+cc2b5c0
@@ -867,7 +871,7 @@ namespace MemoryHack
    void OnInit()
    {
       base_game = std::bit_cast<uintptr_t>(GetModuleHandleA("DivaMegaMix.exe"));
-      if (base_game == 0) MessageBoxA(nullptr, "FATAL!\nFailed to get the base address of exe.", "Luma", MB_ICONERROR);
+      [[unlikely]] if (base_game == 0) MessageBoxA(nullptr, "FATAL!\nFailed to get the base address of exe.", "Luma", MB_ICONERROR);
       ptr_puiGameLimit      = std::bit_cast<uint32_t*>   (base_game + 0x14ABBB8);
       ptr_menuFlagPtr       = std::bit_cast<uintptr_t*>  (base_game + 0x11481E8); // to object
       ptr_pvNameString      = std::bit_cast<char*>       (base_game + 0x12EF228); // can fail
@@ -888,7 +892,7 @@ namespace MemoryHack
       ptr_CameraRollDegrees     = std::bit_cast<float_t*>     (base_game + 0xCC2B5A8);
       ptr_CameraNear         = std::bit_cast<float_t*>     (base_game + 0xCC2B5C0);
       ptr_CameraFar          = std::bit_cast<float_t*>     (base_game + 0xCC2B770);
-      ptr_CameraFovDegrees      = std::bit_cast<float_t*>     (base_game + 0xCC2B5AC);
+      ptr_CameraFovVertDegrees      = std::bit_cast<float_t*>     (base_game + 0xCC2B5AC);
       ptr_CameraRollDegrees     = std::bit_cast<float_t*>     (base_game + 0xCC2B5A8);
       ptr_AspectOffsetRight     = std::bit_cast<float_t*>     (base_game + 0xCC2B5C8);
       ptr_AspectOffsetLeft      = std::bit_cast<float_t*>     (base_game + 0xCC2B5CC);
@@ -908,6 +912,11 @@ namespace MemoryHack
    bool IsPausedInPV()
    {
       return IsMenu() && *ptr_pvTimeSec > 0.f;
+   }
+
+   bool IsMenuButNotPausedInPV()
+   {
+      return IsMenu() && *ptr_pvTimeSec <= 0.f;
    }
 }
    
@@ -1103,70 +1112,70 @@ namespace Camera
       {
          constexpr float2 smaat2x_offsets[2] = { {0.25f, 0.25f}, {-0.25f, -0.25f} };
          constexpr float2 halton64_offsets[64] = {
-            {0.00000000f, -0.16666667f},
-            {0.25000000f,  0.16666667f},
-            {0.25000000f, -0.38888889f},
-            {0.37500000f, -0.05555556f},
-            {0.12500000f,  0.27777778f},
-            {0.12500000f, -0.27777778f},
-            {0.37500000f,  0.05555556f},
-            {0.43750000f,  0.38888889f},
-            {0.06250000f, -0.46296296f},
-            {0.18750000f, -0.12962963f},
-            {0.31250000f,  0.20370370f},
-            {0.31250000f, -0.35185185f},
-            {0.18750000f, -0.01851852f},
-            {0.06250000f,  0.31481481f},
-            {0.43750000f, -0.24074074f},
-            {0.46875000f,  0.09259259f},
-            {0.03125000f,  0.42592593f},
-            {0.21875000f, -0.42592593f},
-            {0.28125000f, -0.09259259f},
-            {0.34375000f,  0.24074074f},
-            {0.15625000f, -0.31481481f},
-            {0.09375000f,  0.01851852f},
-            {0.40625000f,  0.35185185f},
-            {0.40625000f, -0.20370370f},
-            {0.09375000f,  0.12962963f},
-            {0.15625000f,  0.46296296f},
-            {0.34375000f, -0.48765432f},
-            {0.28125000f, -0.15432099f},
-            {0.21875000f,  0.17901235f},
-            {0.03125000f, -0.37654321f},
-            {0.46875000f, -0.04320988f},
-            {0.48437500f,  0.29012346f},
-            {0.01562500f, -0.26543210f},
-            {0.23437500f,  0.06790123f},
-            {0.26562500f,  0.40123457f},
-            {0.35937500f, -0.45061728f},
-            {0.14062500f, -0.11728395f},
-            {0.10937500f,  0.21604938f},
-            {0.39062500f, -0.33950617f},
-            {0.42187500f, -0.00617284f},
-            {0.07812500f,  0.32716049f},
-            {0.17187500f, -0.22839506f},
-            {0.32812500f,  0.10493827f},
-            {0.29687500f,  0.43827160f},
-            {0.20312500f, -0.41358025f},
-            {0.04687500f, -0.08024691f},
-            {0.45312500f,  0.25308642f},
-            {0.45312500f, -0.30246914f},
-            {0.04687500f,  0.03086420f},
-            {0.20312500f,  0.36419753f},
-            {0.29687500f, -0.19135802f},
-            {0.32812500f,  0.14197531f},
-            {0.17187500f,  0.47530864f},
-            {0.07812500f, -0.47530864f},
-            {0.42187500f, -0.14197531f},
-            {0.39062500f,  0.19135802f},
-            {0.10937500f, -0.36419753f},
-            {0.14062500f, -0.03086420f},
-            {0.35937500f,  0.30246914f},
-            {0.26562500f, -0.25308642f},
-            {0.23437500f,  0.08024691f},
-            {0.01562500f,  0.41358025f},
-            {0.48437500f, -0.43827160f},
-            {0.49218750f, -0.10493827f},
+            {SR::HaltonSequence(0 , 2), SR::HaltonSequence(0 , 3) },
+            {SR::HaltonSequence(1 , 2), SR::HaltonSequence(1 , 3) },
+            {SR::HaltonSequence(2 , 2), SR::HaltonSequence(2 , 3) },
+            {SR::HaltonSequence(3 , 2), SR::HaltonSequence(3 , 3) },
+            {SR::HaltonSequence(4 , 2), SR::HaltonSequence(4 , 3) },
+            {SR::HaltonSequence(5 , 2), SR::HaltonSequence(5 , 3) },
+            {SR::HaltonSequence(6 , 2), SR::HaltonSequence(6 , 3) },
+            {SR::HaltonSequence(7 , 2), SR::HaltonSequence(7 , 3) },
+            {SR::HaltonSequence(8 , 2), SR::HaltonSequence(8 , 3) },
+            {SR::HaltonSequence(9 , 2), SR::HaltonSequence(9 , 3) },
+            {SR::HaltonSequence(10, 2), SR::HaltonSequence(10, 3)},
+            {SR::HaltonSequence(11, 2), SR::HaltonSequence(11, 3)},
+            {SR::HaltonSequence(12, 2), SR::HaltonSequence(12, 3)},
+            {SR::HaltonSequence(13, 2), SR::HaltonSequence(13, 3)},
+            {SR::HaltonSequence(14, 2), SR::HaltonSequence(14, 3)},
+            {SR::HaltonSequence(15, 2), SR::HaltonSequence(15, 3)},
+            {SR::HaltonSequence(16, 2), SR::HaltonSequence(16, 3)},
+            {SR::HaltonSequence(17, 2), SR::HaltonSequence(17, 3)},
+            {SR::HaltonSequence(18, 2), SR::HaltonSequence(18, 3)},
+            {SR::HaltonSequence(19, 2), SR::HaltonSequence(19, 3)},
+            {SR::HaltonSequence(20, 2), SR::HaltonSequence(20, 3)},
+            {SR::HaltonSequence(21, 2), SR::HaltonSequence(21, 3)},
+            {SR::HaltonSequence(22, 2), SR::HaltonSequence(22, 3)},
+            {SR::HaltonSequence(23, 2), SR::HaltonSequence(23, 3)},
+            {SR::HaltonSequence(24, 2), SR::HaltonSequence(24, 3)},
+            {SR::HaltonSequence(25, 2), SR::HaltonSequence(25, 3)},
+            {SR::HaltonSequence(26, 2), SR::HaltonSequence(26, 3)},
+            {SR::HaltonSequence(27, 2), SR::HaltonSequence(27, 3)},
+            {SR::HaltonSequence(28, 2), SR::HaltonSequence(28, 3)},
+            {SR::HaltonSequence(29, 2), SR::HaltonSequence(29, 3)},
+            {SR::HaltonSequence(30, 2), SR::HaltonSequence(30, 3)},
+            {SR::HaltonSequence(31, 2), SR::HaltonSequence(31, 3)},
+            {SR::HaltonSequence(32, 2), SR::HaltonSequence(32, 3)},
+            {SR::HaltonSequence(33, 2), SR::HaltonSequence(33, 3)},
+            {SR::HaltonSequence(34, 2), SR::HaltonSequence(34, 3)},
+            {SR::HaltonSequence(35, 2), SR::HaltonSequence(35, 3)},
+            {SR::HaltonSequence(36, 2), SR::HaltonSequence(36, 3)},
+            {SR::HaltonSequence(37, 2), SR::HaltonSequence(37, 3)},
+            {SR::HaltonSequence(38, 2), SR::HaltonSequence(38, 3)},
+            {SR::HaltonSequence(39, 2), SR::HaltonSequence(39, 3)},
+            {SR::HaltonSequence(40, 2), SR::HaltonSequence(40, 3)},
+            {SR::HaltonSequence(41, 2), SR::HaltonSequence(41, 3)},
+            {SR::HaltonSequence(42, 2), SR::HaltonSequence(42, 3)},
+            {SR::HaltonSequence(43, 2), SR::HaltonSequence(43, 3)},
+            {SR::HaltonSequence(44, 2), SR::HaltonSequence(44, 3)},
+            {SR::HaltonSequence(45, 2), SR::HaltonSequence(45, 3)},
+            {SR::HaltonSequence(46, 2), SR::HaltonSequence(46, 3)},
+            {SR::HaltonSequence(47, 2), SR::HaltonSequence(47, 3)},
+            {SR::HaltonSequence(48, 2), SR::HaltonSequence(48, 3)},
+            {SR::HaltonSequence(49, 2), SR::HaltonSequence(49, 3)},
+            {SR::HaltonSequence(50, 2), SR::HaltonSequence(50, 3)},
+            {SR::HaltonSequence(51, 2), SR::HaltonSequence(51, 3)},
+            {SR::HaltonSequence(52, 2), SR::HaltonSequence(52, 3)},
+            {SR::HaltonSequence(53, 2), SR::HaltonSequence(53, 3)},
+            {SR::HaltonSequence(54, 2), SR::HaltonSequence(54, 3)},
+            {SR::HaltonSequence(55, 2), SR::HaltonSequence(55, 3)},
+            {SR::HaltonSequence(56, 2), SR::HaltonSequence(56, 3)},
+            {SR::HaltonSequence(57, 2), SR::HaltonSequence(57, 3)},
+            {SR::HaltonSequence(58, 2), SR::HaltonSequence(58, 3)},
+            {SR::HaltonSequence(59, 2), SR::HaltonSequence(59, 3)},
+            {SR::HaltonSequence(60, 2), SR::HaltonSequence(60, 3)},
+            {SR::HaltonSequence(61, 2), SR::HaltonSequence(61, 3)},
+            {SR::HaltonSequence(62, 2), SR::HaltonSequence(62, 3)},
+            {SR::HaltonSequence(63, 2), SR::HaltonSequence(63, 3)},
          };
          int temporal_frame = cb_luma_global_settings.FrameIndex;
 
@@ -1177,9 +1186,9 @@ namespace Camera
                curr_raw = smaat2x_offsets[temporal_frame & 1];
                break;
             case Halton8:
-               curr_raw = halton64_offsets[temporal_frame % 8];
             case Halton64:
-               curr_raw = halton64_offsets[temporal_frame % 64];
+               temporal_frame = temporal_frame % (mode == Halton8 ? 8 : 64);
+               curr_raw = halton64_offsets[temporal_frame];
                break;
             case Off:
             default: 
@@ -1599,8 +1608,8 @@ namespace SeparateUIBrightness
       }
 
       // menu change to start timer
-      static bool is_menu_prev = MemoryHack::IsMenu();
-      bool is_menu_curr = (!DEVELOPMENT || IsModEnabled()) && MemoryHack::IsMenu();
+      static bool is_menu_prev = false;
+      bool is_menu_curr = (!DEVELOPMENT || IsModEnabled()) && MemoryHack::IsMenuButNotPausedInPV();
       static float brightness_on_start = 0;
       [[unlikely]] if (is_menu_prev != is_menu_curr)
       {
@@ -1653,17 +1662,35 @@ namespace AntiAliasing
       Disable,
       DLAA,
       SMAA,
+      SR, // special, user can't select, on by Camera::Jitter::mode
    };
    Enabled enabled = Vanilla;
    constexpr const char* reshadesave_enabled = "AntiAliasingEnabled";
-   bool DoesAARequireDepthBuffer() { return enabled == SMAA; }
+
+   Enabled GetEffectiveEnabled(DeviceData& device_data)
+   {
+      auto effective = enabled;
+      
+      if (device_data.sr_type != SR::Type::None &&
+         Camera::Jitter::mode != Camera::Jitter::Mode::Off &&
+         (!Camera::Jitter::only_while_paused || MemoryHack::IsPausedInPV()))
+      {
+         effective = SR;
+      }
+      else
+      {
+         device_data.force_reset_sr = true;
+      }
+      
+      return effective;
+   }
+   bool DoesAARequireDepthBuffer() { return enabled >= SMAA; }
 
    enum State : uint8_t
    {
       MLAAEdges0, // 0x3ACC6F7A
       MLAAEdges1, // 0x5DA2FE05
       MLAAResolve, // 0x5C5FD160
-      
       Done,
    };
    State state; // denotes next shader to be drawn
@@ -1676,6 +1703,7 @@ namespace AntiAliasing
    namespace Resources
    {
       // auxiliary
+      ComPtr<ID3D11Texture2D> tex = nullptr;
       ComPtr<ID3D11ShaderResourceView> srv = nullptr;
       ComPtr<ID3D11RenderTargetView> rtv = nullptr;
 
@@ -1684,16 +1712,18 @@ namespace AntiAliasing
 
       void Reset()
       {
-         srv.reset(); rtv.reset();
+         tex.reset(); srv.reset(); rtv.reset();
          depth_srv.reset();
       }
    }
 
    DrawOrDispatchOverrideType OnDrawOrDispatchOverride(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data, uint32_t ps)
    {
-      if (enabled == Vanilla) return DrawOrDispatchOverrideType::None;
-      if (DEVELOPMENT && !IsModEnabled()) return DrawOrDispatchOverrideType::None;
+      auto enabled_effective = GetEffectiveEnabled(device_data);
 
+      if (enabled_effective == Vanilla) return DrawOrDispatchOverrideType::None;
+      if (DEVELOPMENT && !IsModEnabled()) return DrawOrDispatchOverrideType::None;
+      
       switch (state)
       {
          case MLAAEdges0:
@@ -1719,42 +1749,30 @@ namespace AntiAliasing
             if (ps != 0x5C5FD160) return DrawOrDispatchOverrideType::None;
             state = Done;
 
-            if (enabled == Disable) // Disable
+            // SRV0 & RTV0
+            ComPtr<ID3D11ShaderResourceView> srv0;
+            ComPtr<ID3D11Resource> srv0_res;
+            ComPtr<ID3D11RenderTargetView> rtv0;
+            ComPtr<ID3D11Resource> rtv0_res;
+            if (enabled_effective != Vanilla)
             {
-               // CopyResource SRV0 to RTV0
-               ComPtr<ID3D11ShaderResourceView> srv0;
                native_device_context->PSGetShaderResources(0, 1, srv0.put());
-               ComPtr<ID3D11Resource> srv0_resource;
-               srv0->GetResource(srv0_resource.put());
-            
-               ComPtr<ID3D11RenderTargetView> rtv0;
+               srv0->GetResource(srv0_res.put());
+
                native_device_context->OMGetRenderTargets(1, rtv0.put(), nullptr);
-               ComPtr<ID3D11Resource> rtv0_resource;
-               rtv0->GetResource(rtv0_resource.put());
-            
-               native_device_context->CopyResource(rtv0_resource.get(), srv0_resource.get());
-            }
-            else if (enabled == DLAA) // DLAA
-            {
-               // get SRV0
-               ComPtr<ID3D11ShaderResourceView> srv0;
-               native_device_context->PSGetShaderResources(0, 1, srv0.put());
-            
-               // get RTV0
-               ComPtr<ID3D11RenderTargetView> rtv0;
-               native_device_context->OMGetRenderTargets(1, rtv0.put(), nullptr);
-            
+               rtv0->GetResource(rtv0_res.put());
+
                // create Resources if not exist
-               [[unlikely]] if (!Resources::srv)
+               [[unlikely]] if (!Resources::tex && (enabled_effective == DLAA || enabled_effective == SR)) // TODO: later for SR, move this to RenderTracker, just a free 16f full res buffer for anyone to use.
                {
                   // query resolution
                   ComPtr<ID3D11Resource> rtv0_resource;
                   rtv0->GetResource(rtv0_resource.put());
-            
+               
                   ComPtr<ID3D11Texture2D> rtv0_texture;
                   auto hr = rtv0_resource->QueryInterface(rtv0_texture.put());
                   ASSERT_MSG(SUCCEEDED(hr), "AntiAliasing: hr");
-            
+               
                   D3D11_TEXTURE2D_DESC tex_desc;
                   rtv0_texture->GetDesc(&tex_desc);
                   ASSERT_MSG(tex_desc.Width == RenderTracker::res_main_color_size.x, "AntiAliasing: tex_desc.Width != RenderTracker::res_main_color_size.x");
@@ -1770,63 +1788,147 @@ namespace AntiAliasing
                   new_tex_desc.SampleDesc.Count = 1;
                   new_tex_desc.SampleDesc.Quality = 0;
                   new_tex_desc.Usage = D3D11_USAGE_DEFAULT;
-                  new_tex_desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+                  new_tex_desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_SHADER_RESOURCE;
                   new_tex_desc.CPUAccessFlags = 0;
                   new_tex_desc.MiscFlags = 0;
                
-                  ComPtr<ID3D11Texture2D> new_texture;
-                  auto hr0 = native_device->CreateTexture2D(&new_tex_desc, nullptr, new_texture.put());
+                  auto hr0 = native_device->CreateTexture2D(&new_tex_desc, nullptr, Resources::tex.put());
                   ASSERT_MSG(SUCCEEDED(hr0), "AntiAliasing: hr0");
-            
-                  auto hr1 = native_device->CreateShaderResourceView(new_texture.get(), nullptr, Resources::srv.put());
+               
+                  auto hr1 = native_device->CreateShaderResourceView(Resources::tex.get(), nullptr, Resources::srv.put());
                   ASSERT_MSG(SUCCEEDED(hr1), "AntiAliasing: hr1");
-            
-                  auto hr2 = native_device->CreateRenderTargetView(new_texture.get(), nullptr, Resources::rtv.put());
+               
+                  auto hr2 = native_device->CreateRenderTargetView(Resources::tex.get(), nullptr, Resources::rtv.put());
                   ASSERT_MSG(SUCCEEDED(hr2), "AntiAliasing: hr2");
                
-                  reshade::log::message(reshade::log::level::info, "AntiAliasing: created Resources");
+                  reshade::log::message(reshade::log::level::info, "AntiAliasing: created Resources DLAA");
                }
-            
-               // VS
-               native_device_context->VSSetShader(device_data.native_vertex_shaders.at(CompileTimeStringHash(Luma_MegaMix_DLAA_VS)).get(), nullptr, 0);
-            
-               // prefilter
-               native_device_context->OMSetRenderTargets(1, &Resources::rtv, nullptr);
-               native_device_context->PSSetShader(device_data.native_pixel_shaders.at(CompileTimeStringHash(Luma_MegaMix_DLAA_PreFilter)).get(), nullptr, 0);
-               native_device_context->Draw(4,0);
-            
-               // resolve
-               native_device_context->OMSetRenderTargets(1, &rtv0, nullptr);
-               native_device_context->PSSetShaderResources(0, 1, &Resources::srv);
-               native_device_context->PSSetShader(device_data.native_pixel_shaders.at(CompileTimeStringHash(Luma_MegaMix_DLAA_Resolve)).get(), nullptr, 0);
-               native_device_context->Draw(4,0);
             }
-            else if (enabled == SMAA) // SMAA
+            
+            switch (enabled_effective)
             {
-               // SRV0 & RTV0
-               ComPtr<ID3D11ShaderResourceView> srv0;
-               native_device_context->PSGetShaderResources(0, 1, srv0.put());
-               
-               ComPtr<ID3D11RenderTargetView> rtv0;
-               native_device_context->OMGetRenderTargets(1, rtv0.put(), nullptr);
-
-               // Depth SRV
-               [[unlikely]] if (!Resources::depth_srv && RenderTracker::res_main_depth_tex) 
+               case Disable:
                {
-                  D3D11_SHADER_RESOURCE_VIEW_DESC srv_depth_desc = {};
-                  srv_depth_desc.Format = DXGI_FORMAT_R32_FLOAT;
-                  srv_depth_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-                  srv_depth_desc.Texture2D.MipLevels = 1;
-                  srv_depth_desc.Texture2D.MostDetailedMip = 0;
-                  auto hr = native_device->CreateShaderResourceView(RenderTracker::res_main_depth_tex.get(), &srv_depth_desc, Resources::depth_srv.put());
+                  // CopyResource SRV0 to RTV0
+                  native_device_context->CopyResource(rtv0_res.get(), srv0_res.get());
+                  break;
                }
+               case DLAA:
+               {
+                  // VS
+                  native_device_context->VSSetShader(device_data.native_vertex_shaders.at(CompileTimeStringHash(Luma_MegaMix_DLAA_VS)).get(), nullptr, 0);
+               
+                  // prefilter
+                  native_device_context->OMSetRenderTargets(1, &Resources::rtv, nullptr);
+                  native_device_context->PSSetShader(device_data.native_pixel_shaders.at(CompileTimeStringHash(Luma_MegaMix_DLAA_PreFilter)).get(), nullptr, 0);
+                  native_device_context->Draw(4,0);
+               
+                  // resolve
+                  native_device_context->OMSetRenderTargets(1, &rtv0, nullptr);
+                  native_device_context->PSSetShaderResources(0, 1, &Resources::srv);
+                  native_device_context->PSSetShader(device_data.native_pixel_shaders.at(CompileTimeStringHash(Luma_MegaMix_DLAA_Resolve)).get(), nullptr, 0);
+                  native_device_context->Draw(4,0);
+                  break;
+               }
+               case SMAA:
+               {
+                  // Depth SRV
+                  [[unlikely]] if (!Resources::depth_srv && RenderTracker::res_main_depth_tex) 
+                  {
+                     D3D11_SHADER_RESOURCE_VIEW_DESC srv_depth_desc = {};
+                     srv_depth_desc.Format = DXGI_FORMAT_R32_FLOAT;
+                     srv_depth_desc.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+                     srv_depth_desc.Texture2D.MipLevels = 1;
+                     srv_depth_desc.Texture2D.MostDetailedMip = 0;
+                     auto hr = native_device->CreateShaderResourceView(RenderTracker::res_main_depth_tex.get(), &srv_depth_desc, Resources::depth_srv.put());
+                  }
 
-               // TODO: currently wasteful backing up draw state
-               // TODO: currently wasteful querying tex for size to detect change
-               // TODO: currently wasteful since no ready linear color tex
-               DrawSMAA(native_device, native_device_context, device_data, rtv0.get(), srv0.get(), srv0.get(), Resources::depth_srv.get());
+                  // TODO: currently wasteful backing up draw state
+                  // TODO: currently wasteful querying tex for size to detect change
+                  // TODO: currently wasteful since no ready linear color tex
+                  DrawSMAA(native_device, native_device_context, device_data, rtv0.get(), srv0.get(), srv0.get(), Resources::depth_srv.get());
+                  break;
+               }
+               case SR:
+               {
+                  // reset state
+                  device_data.has_drawn_sr = false;
+
+                  // instance?
+                  auto sr_inst_data = device_data.GetSRInstanceData();
+                  if (!sr_inst_data) break;
+
+                  // immediate context (should never happen)
+                  ASSERT_MSG(native_device_context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE, "AntiAliasing: SR only supports immediate context.");
+
+                  // dummy motion vectors
+                  static ComPtr<ID3D11Texture2D> dummy_mvs_tex;
+                  [[unlikely]] if (!dummy_mvs_tex)
+                  {
+                     D3D11_TEXTURE2D_DESC dummy_mvs_desc = {};
+                     dummy_mvs_desc.Width = RenderTracker::res_main_color_size.x;
+                     dummy_mvs_desc.Height = RenderTracker::res_main_color_size.y;
+                     dummy_mvs_desc.MipLevels = 1;
+                     dummy_mvs_desc.ArraySize = 1;
+                     dummy_mvs_desc.Format = DXGI_FORMAT_R16G16_FLOAT;
+                     dummy_mvs_desc.SampleDesc.Count = 1;
+                     dummy_mvs_desc.Usage = D3D11_USAGE_DEFAULT;
+                     dummy_mvs_desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+                     auto hr = native_device->CreateTexture2D(&dummy_mvs_desc, nullptr, dummy_mvs_tex.put());
+                  }
+
+                  // force reset?
+                  static bool is_paused_prev = false;
+                  bool is_paused_curr = MemoryHack::IsPausedInPV();
+                  if (is_paused_prev != is_paused_curr) device_data.force_reset_sr = true;
+                  is_paused_prev = is_paused_curr;
+
+                  // settings data
+                  SR::SettingsData sr_sett_data = {};
+                  sr_sett_data.output_width = RenderTracker::res_main_color_size.x;
+                  sr_sett_data.output_height = RenderTracker::res_main_color_size.y;
+                  sr_sett_data.render_width = RenderTracker::res_main_color_size.x;
+                  sr_sett_data.render_height = RenderTracker::res_main_color_size.y;
+                  sr_sett_data.dynamic_resolution = false;
+                  sr_sett_data.hdr = true;
+                  sr_sett_data.inverted_depth = true;
+                  sr_sett_data.mvs_jittered = false;
+                  sr_sett_data.mvs_x_scale = 1;
+                  sr_sett_data.mvs_y_scale = 1;
+                  sr_sett_data.auto_exposure = true;
+                  sr_sett_data.render_preset = dlss_render_preset;
+                  sr_implementations[device_data.sr_type]->UpdateSettings(sr_inst_data, native_device_context, sr_sett_data);
+
+                  // draw data
+                  SR::SuperResolutionImpl::DrawData sr_draw_data = {};
+                  sr_draw_data.reset = device_data.force_reset_sr; device_data.force_reset_sr = false; // set & consume
+                  sr_draw_data.output_color = Resources::tex.get();
+                  sr_draw_data.source_color = srv0_res.get(); // input is tonemapped gamma, but who cares rn
+                  sr_draw_data.depth_buffer = RenderTracker::res_main_depth.get();
+                  sr_draw_data.motion_vectors = dummy_mvs_tex.get(); // bruh
+                  sr_draw_data.exposure = nullptr;
+                  sr_draw_data.bias_mask = nullptr;
+                  sr_draw_data.transparency_alpha = nullptr;
+                  sr_draw_data.render_width = RenderTracker::res_main_color_size.x;
+                  sr_draw_data.render_height = RenderTracker::res_main_color_size.y;
+                  sr_draw_data.pre_exposure = 0.f;
+                  sr_draw_data.jitter_x = Camera::Jitter::curr_raw.x * 1;
+                  sr_draw_data.jitter_y = Camera::Jitter::curr_raw.y * -1;
+                  sr_draw_data.vert_fov = *MemoryHack::ptr_CameraFovVertDegrees * (3.14159265358979323846f / 180.f);
+                  sr_draw_data.near_plane = *MemoryHack::ptr_CameraNear;
+                  sr_draw_data.far_plane = *MemoryHack::ptr_CameraFar;
+                  sr_draw_data.time_delta = -1.f;
+                  sr_draw_data.frame_index = cb_luma_global_settings.FrameIndex;
+                  sr_draw_data.user_sharpness = -1.f;
+                  
+                  // DRAW
+                  device_data.has_drawn_sr = device_data.has_drawn_sr_imgui = sr_implementations[device_data.sr_type]->Draw(sr_inst_data, native_device_context, sr_draw_data);
+                  break;
+               }
+               default:
+                  break;
             }
-            
+                        
             return DrawOrDispatchOverrideType::Replaced;
          }
          case Done:
@@ -1835,6 +1937,19 @@ namespace AntiAliasing
       }
       
       return DrawOrDispatchOverrideType::None;
+   }
+
+   void OnDrawFinal(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data)
+   {
+      auto enabled_effective = GetEffectiveEnabled(device_data);
+      
+      if (enabled_effective == Vanilla) return;
+      if (DEVELOPMENT && !IsModEnabled()) return;
+
+      if (enabled_effective == SR && device_data.has_drawn_sr)
+      {
+         native_device_context->PSSetShaderResources(0, 1, &Resources::srv);
+      }
    }
    
    void OnInit()
@@ -1921,7 +2036,8 @@ namespace SSAA // detects https://github.com/korenkonder/MMPlusMods/blob/master/
       native_device_context->PSSetShader(device_data.native_pixel_shaders.at(CompileTimeStringHash(Luma_MegaMix_Final)).get(), nullptr, 0);
 
       // set linear sampler s1
-      native_device_context->PSSetSamplers(1, 1, &device_data.sampler_state_linear);
+      const std::array<ID3D11SamplerState*, 1> samplers = { device_data.sampler_state_linear.get() };
+      native_device_context->PSSetSamplers(1, samplers.size(), samplers.data());
    }
 
    void OnPresent()
@@ -3255,11 +3371,10 @@ namespace XeGTAO // partial
 
          // failed: color_res != FoundResource::correct_main_color_res_handle (i.e. X Song Pack HQ Mirrored World Reflections)
          auto color_res_handle = reinterpret_cast<uint64_t>(color_res.get());
-         if (!MSAA::IsDrawing() && color_res_handle != RenderTracker::res_main_color_handle) return false;
-         else if (color_res_handle != reinterpret_cast<uint64_t>(MSAA::Resources::color_tex.get())) return false; // TODO: stop subservient to MSAA
+         if (color_res_handle != RenderTracker::res_main_color_handle && color_res_handle != reinterpret_cast<uint64_t>(MSAA::Resources::color_tex.get())) return false; // TODO: stop subservient to MSAA?
 
          // Depth
-         FoundResource::Depth::res.attach(depth_res.detach());
+         FoundResource::Depth::res.attach(RenderTracker::res_main_depth.get());
          {
             // create our own SRV from RES
             D3D11_SHADER_RESOURCE_VIEW_DESC srv_desc = {};
@@ -3272,7 +3387,7 @@ namespace XeGTAO // partial
          }
 
          // Color
-         FoundResource::Color::res.attach(color_res.detach());
+         FoundResource::Color::res.attach(RenderTracker::res_main_color.get());
          {
             // create our own RTV & SRV from RES
             D3D11_RENDER_TARGET_VIEW_DESC rtv_desc = {};
@@ -3356,7 +3471,7 @@ namespace XeGTAO // partial
 
       // Update our CB
       static float fov_prev = 0;
-      float fov = *MemoryHack::ptr_CameraFovDegrees;
+      float fov = *MemoryHack::ptr_CameraFovVertDegrees;
       if (fov != fov_prev)
       {
          fov_prev = fov;
@@ -3554,7 +3669,8 @@ namespace XeGTAO // partial
          native_device_context->PSSetShaderResources(0, ps_srvs.size(), ps_srvs.data());
          // native_device_context->OMSetDepthStencilState(depth_stencil_state, 0);
          // native_device_context->PSSetSamplers(0, samplers.size(), samplers.data()); // DrawStateStackType::SimpleGraphics only saves 1, so just be safe and only use 1
-            native_device_context->PSSetSamplers(0, 1, &device_data.sampler_state_point);
+            const std::array<ID3D11SamplerState*, 1> samplers1 = { device_data.sampler_state_point.get() };
+            native_device_context->PSSetSamplers(0, samplers1.size(), samplers1.data());
          native_device_context->OMSetRenderTargets(1, !isMSAA ? &FoundResource::Color::rtv : &MSAA::Resources::color_rtv, nullptr);
          native_device_context->VSSetShader(vs->second.get(), nullptr, 0);
          native_device_context->PSSetShader(device_data.native_pixel_shaders.at(ps_hash).get(), nullptr, 0);
@@ -4440,7 +4556,7 @@ namespace Bloom
                native_device_context->VSSetShader(device_data.native_vertex_shaders.at(CompileTimeStringHash(Shaders::Bloom_VS)).get(), nullptr, 0);
                native_device_context->PSSetShader(device_data.native_pixel_shaders.at(CompileTimeStringHash(Shaders::Bloom_DownsampleBeforePrefilter_PS)).get(), nullptr, 0);
                native_device_context->PSSetConstantBuffers(11, 1, &Shaders::bloom_cb);
-               const std::array ps_samplers = { device_data.sampler_state_linear.get() };
+               const std::array<ID3D11SamplerState*, 1> ps_samplers = { device_data.sampler_state_linear.get() };
                native_device_context->PSSetSamplers(0, ps_samplers.size(), ps_samplers.data());
                native_device_context->PSSetShaderResources(0, 1, &Resources::orig_full_srv);
                native_device_context->RSSetViewports(1, &viewport_x);
@@ -5332,7 +5448,7 @@ namespace DepthOfField
                native_device_context->OMGetRenderTargets(1, rtv0.put(), nullptr);
 
                // set samplers
-               std::array<ID3D11SamplerState*, 2> samplers = { device_data.sampler_state_point.get(), device_data.sampler_state_linear.get() };
+               const std::array<ID3D11SamplerState*, 2> samplers = { device_data.sampler_state_point.get(), device_data.sampler_state_linear.get() };
                native_device_context->PSSetSamplers(0, samplers.size(), samplers.data());
 
                // PASS: Prefilter
@@ -5516,7 +5632,7 @@ namespace PS4Blur
       if (mode == 4 && Camera::Jitter::only_while_paused)
       {
          // reset
-         [[likely]] if (! MemoryHack::IsPausedInPV() || Camera::Jitter::mode == Camera::Jitter::Off)
+         [[likely]] if (!MemoryHack::IsPausedInPV() || Camera::Jitter::mode == Camera::Jitter::Off || device_data.sr_type != SR::Type::None)
          {
             accum_state = 0;
             cb_luma_global_settings.GameSettings.FrameBlendRatio = -1;
@@ -5612,7 +5728,8 @@ namespace LUTBiasCached
       // draw CS
       native_device_context->CSSetShaderResources(0, 1, &srv2);
       native_device_context->CSSetUnorderedAccessViews(0, 1, &Resources::uav, nullptr);
-      native_device_context->CSSetSamplers(0, 1, &device_data.sampler_state_point);
+      const std::array<ID3D11SamplerState*, 1> samplers = { device_data.sampler_state_point.get() };
+      native_device_context->CSSetSamplers(0, samplers.size(), samplers.data());
       SetLumaConstantBuffers(native_device_context, cmd_list_data, device_data, reshade::api::shader_stage::compute, LumaConstantBufferType::LumaSettings);
       native_device_context->CSSetShader(device_data.native_compute_shaders.at(CompileTimeStringHash(Luma_MegaMix_LUTBiasCached)).get(), nullptr, 0);
       native_device_context->Dispatch((LUT_CACHE_OUTPUT_SIZE + 63) / 64, 1, 1);
@@ -6198,7 +6315,7 @@ namespace ShadowMap
       native_device_context->VSSetShader(device_data.native_vertex_shaders.at(CompileTimeStringHash(Shaders::Luma_MegaMix_ESMColorGaussian_MainVS)).get(), nullptr, 0); // same for the rest
       native_device_context->PSSetShader(device_data.native_pixel_shaders.at(CompileTimeStringHash(Shaders::Luma_MegaMix_ESMColorGaussian_DownPreFilter)).get(), nullptr, 0);
       native_device_context->PSSetConstantBuffers(11, 1, &Resources::color_aux_cb); // same for the rest
-      const std::array ps_samplers = { device_data.sampler_state_linear.get() }; // same for the rest
+      const std::array<ID3D11SamplerState*, 1> ps_samplers = { device_data.sampler_state_linear.get() }; // same for the rest
       native_device_context->PSSetSamplers(0, ps_samplers.size(), ps_samplers.data());
       native_device_context->PSSetShaderResources(0, 1, &Resources::draw_color_srv);
       native_device_context->RSSetViewports(1, &viewport_x);
@@ -8642,11 +8759,12 @@ public:
          
          // event
          SSAA::OnDrawFinal(native_device, native_device_context, cmd_list_data, device_data); // can replace PS
-         auto ps4blur_rtv = PS4Blur::OnDrawFinal(native_device, native_device_context, cmd_list_data, device_data); // can replace SRV1, RTV1, Viewports
-         auto sepui_rtv = SeparableUI::OnDrawFinal(native_device, native_device_context, cmd_list_data, device_data); // can replace RTV2, Viewports
+         auto ps4blur_rtv = PS4Blur::OnDrawFinal(native_device, native_device_context, cmd_list_data, device_data); // can replace SRV1 (RTV1 & Viewport resolved below)
+         auto sepui_rtv = SeparableUI::OnDrawFinal(native_device, native_device_context, cmd_list_data, device_data); // (RTV2 & Viewports resolved below)
          DepthOfField::OnTonemapAndFinalDraw();
          MSAA::OnTonemapAndFinalDraw();
          PictureInPicture::OnFinalDraw();
+         AntiAliasing::OnDrawFinal(native_device, native_device_context, cmd_list_data, device_data); // can replace SRV0
 
          // 0-3 RTVs & Viewports
          if (ps4blur_rtv != nullptr || sepui_rtv != nullptr)
@@ -9796,15 +9914,43 @@ public:
          }
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Only jitter when the game is paused to accumulate a high quality screenshot."
                                                                                           "\nTurning this on hijacks & automates \"PS3/PS4 Frame Blending\".");
-         if (Camera::Jitter::only_while_paused)
+         ImGui::BeginDisabled(!Camera::Jitter::only_while_paused);
          {
             ImGui::SameLine();
-            ImGui::BeginDisabled(PS4Blur::accum_state < PS4Blur::accum_state_max);
-            if (ImGui::Button("Reset Accumulation")) PS4Blur::accum_state = 0;
+            ImGui::BeginDisabled(device_data.sr_type == SR::Type::None && PS4Blur::accum_state < PS4Blur::accum_state_max);
+            if (ImGui::Button("Reset Accumulation"))
+            {
+               PS4Blur::accum_state = 0;
+               device_data.force_reset_sr = true;
+            }
             ImGui::EndDisabled();
             
             ImGui::SameLine();
-            ImGui::Text(std::format("({}/{})", PS4Blur::accum_state, PS4Blur::accum_state_max).c_str());
+            if (device_data.sr_type == SR::Type::None)
+            {
+               ImGui::Text(std::format("({}/{} Frames)", PS4Blur::accum_state, PS4Blur::accum_state_max).c_str());
+            }
+            else
+            {
+               ImGui::Text(std::format("(Super Resolution: {})", AntiAliasing::GetEffectiveEnabled(device_data) == AntiAliasing::SR ? "On" : "Off").c_str());
+            }
+         }
+         ImGui::EndDisabled();
+         static bool has_nvngx = device_data.sr_implementations_instances[SR::Type::DLSS] != nullptr;
+         if (!has_nvngx)
+         {
+            ImGui::BulletText("If NVIDIA:");
+            ImGui::SameLine();
+            if (ImGui::Button("nvngx_dlss.dll (TechPowerUp)")) OpenURL("https://www.techpowerup.com/download/nvidia-dlss-dll/");
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Download latest and put dll file next to the game's exe.");
+         }
+         if (!UserPresets::is_renderwhilepausedll)
+         {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.5f, 0.5f, 1.f));
+            ImGui::BulletText("Requires:");
+            ImGui::PopStyleColor();
+            ImGui::SameLine();
+            if (ImGui::Button("Render While Paused by mok244 (GameBanana)")) OpenURL("https://gamebanana.com/mods/571095");
          }
          if (UserSettingsMisc::imgui_show_advanced)
          {
@@ -9812,13 +9958,6 @@ public:
             ImGui::BulletText(std::format("Raw: ({:+4f}, {:+4f})", Camera::Jitter::curr_raw.x, Camera::Jitter::curr_raw.y).c_str());
             ImGui::BulletText(std::format("NDC: ({:+6f}, {:+6f})", Camera::Jitter::curr_ndc.x, Camera::Jitter::curr_ndc.y).c_str());
             ImGui::PopStyleColor();
-         }
-         if (!UserPresets::is_renderwhilepausedll)
-         {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.5f, 0.5f, 1.f));
-            ImGui::BulletText("Requires:");
-            ImGui::PopStyleColor();
-            if (ImGui::Button("Render While Paused by mok244 (GameBanana)")) OpenURL("https://gamebanana.com/mods/571095");
          }
       }
       ImGui::PopID();
@@ -10458,38 +10597,39 @@ public:
          
          if (is_disabled) ImGui::EndDisabled(); 
       }
-      
+
       // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
-      if (UserSettingsMisc::imgui_show_advanced && ImGui::CollapsingHeader("Miscellaneous Pipeline Options (Debug)"))
+      if (UserSettingsMisc::imgui_show_advanced && ImGui::CollapsingHeader("(Debug) Miscellaneous"))
       {
          DrawColoredSubHeader("Various debug views.");
-         
-         // if (ImGui::SliderFloat("UI Transparency", &cb_luma_global_settings.GameSettings.UITransparency, 0.f, 1.f))
-         //    reshade::set_config_value(runtime, NAME, "UITransparency", cb_luma_global_settings.GameSettings.UITransparency);
-         // if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Do some crazy backend RTV switcheroo to separate out UI.\nMay cost performance.");
-         // DrawResetButton(cb_luma_global_settings.GameSettings.UITransparency, default_luma_global_game_settings.UITransparency, "UITransparency", runtime);
-         // ShaderDefineInfo::Set(ShaderDefineInfo::CUSTOM_UITRANSPARENCY, cb_luma_global_settings.GameSettings.UITransparency < 1.f);
 
-         // {"CUSTOM_TESTBGSPRITES", '0', true, false, "Test BG Sprites layering.", 2},
-         {
-            ShaderDefineInfo::UIDropDown(ShaderDefineInfo::CUSTOM_TESTBGSPRITES, "BG Sprites Test",
-               { "Off", "BG Sprites Only", "3D Only" },
-               "For testing Background Sprite layering.");
-         }
+         ShaderDefineInfo::UIDropDown(ShaderDefineInfo::CUSTOM_TESTBGSPRITES, "Background Sprites",
+            { "Off", "Background Sprites Only", "3D Only" },
+            "For testing Background Sprite layering.");
 
-         //CUSTOM_UPGRADE_DEBUG
-         {
-            ShaderDefineInfo::UIDropDown(ShaderDefineInfo::CUSTOM_UPGRADE_DEBUG, "UpgradeToneMap() Inputs",
-               { "Off", "Raw HDR", "Neutral SDR", "Graded SDR (Unclamped)" },
-               "Toggle between various inputs used in RenoDX's UpgradeToneMap() algorithm to map HDR luminance onto SDR chrominance used to neutralize rolloff curve.");
-         }
+         ShaderDefineInfo::UIDropDown(ShaderDefineInfo::CUSTOM_UPGRADE_DEBUG, "Tonemap Upgrade Inputs",
+            { "Off", "Raw HDR", "Neutral SDR", "Graded SDR" },
+            "Unclamping for HDR output is computed by applying"
+                   "\nthe delta of the color grading (luminance, chrominance, hue)."
+                   "\n"
+                   "\n[Off]"
+                   "\nResult of applying delta onto Raw HDR."
+                   "\n"
+                   "\n[Raw HDR]"
+                   "\nThe HDR input before any blowout & grading."
+                   "\n"
+                   "\n[Neutral SDR]"
+                   "\nRaw HDR input tonemapped by luminance, used as the initial value."
+                   "\n"
+                   "\n[Graded SDR]"
+                   "\nThe original SDR output, used as final value.");
 
-         //CUSTOM_TONEMAP_IDENTIFY
-         ShaderDefineInfo::UIToggleCheckmark(ShaderDefineInfo::CUSTOM_TONEMAP_IDENTIFY, "Tonemap Variant Identify", "At the top of the screen, draw which tonemap variant is being used this frame using the newly given ID in binary representation.");
+         ShaderDefineInfo::UIToggleCheckmark(ShaderDefineInfo::CUSTOM_TONEMAP_IDENTIFY, "Tonemap Variant Identify",
+            "At the top of the screen, draw which tonemap variant is being used this frame using the newly given ID in binary representation.");
       }
 
       // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
-      if (UserSettingsMisc::imgui_show_advanced && ImGui::CollapsingHeader("(Debug) Camera Stuff"))
+      if (UserSettingsMisc::imgui_show_advanced && ImGui::CollapsingHeader("(Debug) Camera Variables Readout"))
       {
          DrawColoredSubHeader("Readouts of variables for the main camera.");
 
@@ -10524,12 +10664,12 @@ public:
          ImGui::NewLine();
          
          ImGui::InputFloat("Roll", MemoryHack::ptr_CameraRollDegrees, 0.f, 0.f, "%.4f Degrees", ImGuiInputTextFlags_ReadOnly);
-         ImGui::InputFloat("FOV", MemoryHack::ptr_CameraFovDegrees, 0.f, 0.f, "%.4f Degrees", ImGuiInputTextFlags_ReadOnly);
+         ImGui::InputFloat("Vertical FOV", MemoryHack::ptr_CameraFovVertDegrees, 0.f, 0.f, "%.4f Degrees", ImGuiInputTextFlags_ReadOnly);
 
          float2 camera_nearfar = float2(*MemoryHack::ptr_CameraNear, *MemoryHack::ptr_CameraFar);
-         ImGui::InputFloat2("World: Near/Far", &camera_nearfar.x, "%.4f", ImGuiInputTextFlags_ReadOnly);
+         ImGui::InputFloat2("World: Clip Planes", &camera_nearfar.x, "%.4f", ImGuiInputTextFlags_ReadOnly);
          float2 camera_nearfar_inv = float2(1.f / camera_nearfar.x, 1.f / camera_nearfar.y);
-         ImGui::InputFloat2("World: Near/Far Inv", &camera_nearfar_inv.x, "%.6f", ImGuiInputTextFlags_ReadOnly);
+         ImGui::InputFloat2("World: Clip Planes Inv.", &camera_nearfar_inv.x, "%.6f", ImGuiInputTextFlags_ReadOnly);
 
          ImGui::NewLine();
 
@@ -10747,9 +10887,8 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
    if (ul_reason_for_call == DLL_PROCESS_ATTACH)
    {
       // name
-      Globals::SetGlobals(PROJECT_NAME, "Hatsune Miku: Project DIVA Mega Mix+ - Luma Mod");
-      Globals::VERSION = 0; // TODO: for some reason, this is not being saved to ReShade.ini, so anything > than 0 may reset user settings
-
+      Globals::SetGlobals(PROJECT_NAME, "Hatsune Miku: Project DIVA Mega Mix+ - Luma Mod", "https://gamebanana.com/mods/644390", 0);
+      
       // fullscreen state
       prevent_fullscreen_state = true;
       force_borderless = false;
