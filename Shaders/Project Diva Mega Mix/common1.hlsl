@@ -928,17 +928,13 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
 
   #if CUSTOM_HDRTONEMAPONSDR == 1 // force SDR
     p = 1;
-    m = 36;
+    m = 38;
   #endif
 
   #if CUSTOM_TONEMAP_SCALING == 0
     float l = GetLuminance(colorT, CS_BT709); //luma
   #elif CUSTOM_TONEMAP_SCALING == 1
     float l = max(colorT.x, max(colorT.y, colorT.z)); //max channel
-  #endif
-  
-  #if CUSTOM_HDRTONEMAPONSDR
-    colorT *= 3.8/4; // fudge better paper white for SDR Andy's
   #endif
 
   float lT = HermiteSpline::HermiteSplineLuminanceRolloff(l, p, m); //REQUIRED HQ HermiteSpline!

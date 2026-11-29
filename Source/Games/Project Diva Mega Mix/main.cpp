@@ -10,6 +10,8 @@
 #define ENABLE_FIDELITY_SK 1
 #include "..\..\Core\core.hpp"
 
+#include <detours/detours.h>
+
 #pragma comment(lib, "urlmon.lib") // TODO: safe for PR?
 
 namespace
@@ -68,6 +70,8 @@ void OpenFilePath(const char* path)
 #endif
    // System::OpenExplorerToFile(path);
 }
+
+void ResetAllGraphicsStates(bool is_resolution_changed);
 
 bool IsModEnabled() {return custom_shaders_enabled || !ignore_indirect_upgraded_textures || !ignore_upgraded_samplers;}
 
@@ -150,50 +154,112 @@ bool PreviewShaderOutput(DeviceData& device_data, uint32_t hash)
 
 namespace Installation // support for mod manager's config.toml 
 {
-   std::filesystem::path path_exe;
-   std::filesystem::path path_addon;
-   std::filesystem::path path_shaders;
-   // bool is_backup_loaded_this_launch = false;
-
    std::filesystem::path GetModulePath(HMODULE hModule)
    {
       wchar_t path[MAX_PATH] = {};
       GetModuleFileNameW(hModule, path, MAX_PATH);
       return std::filesystem::path(path).parent_path();
    }
-
-   void OnDLLMainEarly(HMODULE hModule)
+   
+   namespace Paths
    {
-      // paths
-      path_exe = GetModulePath(nullptr);
-      path_addon = GetModulePath(hModule);
-      
-      auto path_shaders_core = GetShadersRootPath();
-      auto path_shaders_module = path_addon; path_shaders_module.append("Luma");
-      
-      path_shaders = path_shaders_module;
+      std::filesystem::path exe;
+      std::filesystem::path addon;
+      std::filesystem::path shaders;
+      const char* exe_name = nullptr;
+
+      std::filesystem::path GetFullExePath()
+      {
+         auto exe_path = exe;
+         return exe_path.append(exe_name);
+      }
+
+      void OnDLLMainAttachEarly(HMODULE hModule)
+      {
+         exe = GetModulePath(nullptr); // doesn't return .exe!?!?!
+         exe_name = "DivaMegaMix.exe"; // TODO: dynamic wrost case
+         
+         addon = GetModulePath(hModule);
+         
+         auto path_shaders_core = GetShadersRootPath();
+         auto path_shaders_module = addon; path_shaders_module.append("Luma");
+         
+         shaders = path_shaders_module;
+      }
+
+      void OnDLLMainAttachLate()
+      {
+         // log all paths
+         reshade::log::message(reshade::log::level::info, std::format("Installation: exe {}", exe.string()).c_str());
+         reshade::log::message(reshade::log::level::info, std::format("Installation: addon {}", addon.string()).c_str());
+         reshade::log::message(reshade::log::level::info, std::format("Installation: shaders {}", shaders.string()).c_str());
+      }
+   }
+
+   namespace DLLs
+   {
+      HMODULE SSAAEnabled;
+      HMODULE RenderWhilePaused;
+      HMODULE XSongPack;
+      HMODULE HighFrameRate;
+      HMODULE zzz_display_commander_megamix;
+
+      void OnDLLMainAttachEarly(HMODULE hModule)
+      {
+         SSAAEnabled = GetModuleHandleA("SSAAEnabled.dll");
+         RenderWhilePaused = GetModuleHandleA("RenderWhilePaused.dll");
+         XSongPack = GetModuleHandleA("XSongPack.dll");
+         HighFrameRate = GetModuleHandleA("HighFrameRate.dll");
+         zzz_display_commander_megamix = GetModuleHandleA("zzz_display_commander_megamix.addon64");
+      }
+
+      void OnDLLMainAttachLate()
+      {
+         auto HMODULEToString = [](HMODULE hModule) -> std::string { return hModule ? "true" : "false"; };
+         
+         // log all DLLs
+         reshade::log::message(reshade::log::level::info, std::format("Installation: SSAAEnabled.dll {}", HMODULEToString(SSAAEnabled)).c_str());
+         reshade::log::message(reshade::log::level::info, std::format("Installation: RenderWhilePaused.dll {}", HMODULEToString(RenderWhilePaused)).c_str());
+         reshade::log::message(reshade::log::level::info, std::format("Installation: XSongPack.dll {}", HMODULEToString(XSongPack)).c_str());
+         reshade::log::message(reshade::log::level::info, std::format("Installation: HighFrameRate.dll {}", HMODULEToString(HighFrameRate)).c_str());
+         // reshade::log::message(reshade::log::level::info, std::format("Installation: zzz_display_commander_megamix.addon64 {}", zzz_display_commander_megamix).c_str());
+      }
+
+      void OnInitSwapchain(int change_count)
+      {
+         [[unlikely]] if (change_count == 0) zzz_display_commander_megamix = GetModuleHandleA("zzz_display_commander_megamix.addon64"); // because "zzz" force late load order
+      }
+   }
+   
+   void OnDLLMainAttachEarly(HMODULE hModule)
+   {
+      Paths::OnDLLMainAttachEarly(hModule);
+      DLLs::OnDLLMainAttachEarly(hModule);
    }
    
    void OnDLLMainLate(DWORD ul_reason_for_call)
    {
-      // register/unregister event for ReShade overlay open/close
       if (ul_reason_for_call == DLL_PROCESS_ATTACH)
       {
-         // log all paths
-         reshade::log::message(reshade::log::level::info, std::format("Installation: path_exe {}", path_exe.string()).c_str());
-         reshade::log::message(reshade::log::level::info, std::format("Installation: path_addon {}", path_addon.string()).c_str());
-         reshade::log::message(reshade::log::level::info, std::format("Installation: path_shaders {}", path_shaders.string()).c_str());
+         Paths::OnDLLMainAttachLate();
+         DLLs::OnDLLMainAttachLate();
       }
       else if (ul_reason_for_call == DLL_PROCESS_DETACH)
       {
       }
    }
 
+   void OnInitSwapchain(int change_count)
+   {
+      DLLs::OnInitSwapchain(change_count);
+   }
+
+   // downloads from github into file
    void InstallDisplayCommander()
    {
-      std::filesystem::path path_dc_dst = path_addon; path_dc_dst.append("zzz_display_commander_megamix.addon64");
+      std::filesystem::path path_dc_dst = Paths::addon; path_dc_dst.append("zzz_display_commander_megamix.addon64");
       
-      // gatekeep: has zzz_display_commander_megamix.addon64
+      // gatekeep: already downloaded
       if (std::filesystem::exists(path_dc_dst)) return;
       
       // download to path_addon
@@ -202,7 +268,7 @@ namespace Installation // support for mod manager's config.toml
       {
          MessageBoxA(nullptr, "Failed! Please do it manually:\n\n- Download .addon64\n- Drop it next to the game's exe\n\n(Both browser and file explorer will now open!)", "Luma Display Commander Install", MB_OK | MB_ICONERROR);
          OpenURL("https://github.com/XgarhontX/display-commander/releases/");
-         OpenFilePath(path_addon.string().c_str());
+         OpenFilePath(Paths::addon.string().c_str());
       }
       else
       {
@@ -247,6 +313,148 @@ namespace Installation // support for mod manager's config.toml
       }
 
       return config;
+   }
+
+   void RestartProcess()
+   {
+      // exit current process and start a new one
+      std::filesystem::path exe_path = Paths::GetFullExePath();
+      std::string command = "\"" + exe_path.string() + "\"";
+      STARTUPINFOA si = {};
+      PROCESS_INFORMATION pi = {};
+      si.cb = sizeof(si);
+      auto exit_code = EXIT_SUCCESS;
+      if (!CreateProcessA(exe_path.string().c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si, &pi))
+      {
+         MessageBoxA(nullptr, "Failed to restart the game. Please do it manually.", "Luma", MB_ICONERROR);
+         exit_code = EXIT_FAILURE;
+      }
+      std::exit(exit_code);
+   }
+}
+
+namespace MemoryHack
+{
+   uintptr_t  base_game; // non zero! else forced crash
+   uint32_t*  ptr_puiGameLimit;
+   uintptr_t* ptr_menuFlagPtr;
+   char*      ptr_pvNameString;
+   uint32_t*  ptr_pvID;
+   float_t*   ptr_pvTimeSec;
+   float_t*   ptr_pvTimeTotalSec;
+
+   // camera update function address from https://github.com/korenkonder/MMPlusMods/blob/194f5495a17f316b300acf0f97875033b18afd56/src/XSongPack/camera.cpp
+   uint8_t* ptr_CameraLookAtMode; //+0xcc2b5d8
+   
+   float_t* ptr_CameraPosX; //+cc2b590
+   float_t* ptr_CameraPosY; //+cc2b594
+   float_t* ptr_CameraPosZ; //+cc2b598
+   
+   float_t* ptr_CameraTargetX; //+cc2b59c
+   float_t* ptr_CameraTargetY; //+cc2b5a0
+   float_t* ptr_CameraTargetZ; //+cc2b5a4
+
+   float_t* ptr_CameraLookAtCustomUpX; //+cc2b5dc
+   float_t* ptr_CameraLookAtCustomUpY; //+cc2b5e0
+   float_t* ptr_CameraLookAtCustomUpZ; //+cc2b5e4
+   
+   float_t* ptr_CameraFovVertDegrees; //+cc2b5ac
+   float_t* ptr_CameraRollDegrees; //+cc2b5a8
+   
+   float_t* ptr_CameraNear; //+cc2b5c0
+   float_t* ptr_CameraFar; //+cc2b770
+
+   float_t* ptr_AspectOffsetRight; //+cc2b5c8
+   float_t* ptr_AspectOffsetLeft; //+cc2b5cc
+   float_t* ptr_AspectOffsetDown; //+cc2b5d0
+   float_t* ptr_AspectOffsetUp; //+cc2b5d4
+
+   // TODO: DAT_1417594ed is npr
+   
+   struct CameraState
+   {
+      // +164 / +0xA4 g_transform[4][4]
+      // +100 / +0x64 view_project[4][4]
+      // +52 / +0x34 world[3][4]
+   };
+   CameraState* ptr_CameraState = nullptr; //+0x1575300
+
+   // matches https://github.com/korenkonder/MMPlusMods/blob/194f5495a17f316b300acf0f97875033b18afd56/extern/src/Helpers.h#L37 so that antivirus dont go crazy
+   bool HookDetour(PVOID* orig, PVOID detour, const char* name)
+   {
+      // detour
+      reshade::log::message(reshade::log::level::info, std::format("MemoryHack::HookDetour(): {} at {:p} to {:p}", name, *orig, detour).c_str());
+      LONG error = DetourTransactionBegin();
+      if (error != NO_ERROR) return false;
+      error = DetourUpdateThread(GetCurrentThread());
+      if (error != NO_ERROR) return false;
+      error = DetourAttach(orig, detour);
+      if (error != NO_ERROR) return false;
+      error = DetourTransactionCommit();
+      if (error != NO_ERROR) return false;
+
+      return true;
+   }
+
+   bool CheckMemoryPattern(uintptr_t address, const uint8_t* pattern, size_t pattern_size)
+   {
+      return std::memcmp(reinterpret_cast<const void*>(address), pattern, pattern_size) == 0;
+   }
+   
+   void OnDLLMainAttachEarly(HMODULE hModule)
+   {
+      base_game = std::bit_cast<uintptr_t>(GetModuleHandleA(Installation::Paths::exe_name));
+      [[unlikely]] if (base_game == 0)
+      {
+         MessageBoxA(nullptr, "FATAL!\nFailed to get the base address of exe.", "Luma", MB_ICONERROR);
+         std::exit(EXIT_FAILURE);
+      }
+
+      ptr_puiGameLimit      = std::bit_cast<uint32_t*>   (base_game + 0x14ABBB8);
+      ptr_menuFlagPtr       = std::bit_cast<uintptr_t*>  (base_game + 0x11481E8); // to object
+      ptr_pvNameString      = std::bit_cast<char*>       (base_game + 0x12EF228); // can fail
+      ptr_pvID              = std::bit_cast<uint32_t*>   (base_game + 0x12B6350); // there are also like 5 other addresses
+      ptr_pvTimeSec         = std::bit_cast<float_t*>    (base_game + 0x12EF66C); // float
+      ptr_pvTimeTotalSec    = std::bit_cast<float_t*>    (base_game + 0x12EF668); // float
+
+      ptr_CameraLookAtMode      = std::bit_cast<uint8_t*>     (base_game + 0xCC2B5D8);
+      ptr_CameraPosX            = std::bit_cast<float_t*>     (base_game + 0xCC2B590);
+      ptr_CameraPosY            = std::bit_cast<float_t*>     (base_game + 0xCC2B594);
+      ptr_CameraPosZ            = std::bit_cast<float_t*>     (base_game + 0xCC2B598);
+      ptr_CameraTargetX         = std::bit_cast<float_t*>     (base_game + 0xCC2B59C);
+      ptr_CameraTargetY         = std::bit_cast<float_t*>     (base_game + 0xCC2B5A0);
+      ptr_CameraTargetZ         = std::bit_cast<float_t*>     (base_game + 0xCC2B5A4);
+      ptr_CameraLookAtCustomUpX = std::bit_cast<float_t*>     (base_game + 0xCC2B5DC);
+      ptr_CameraLookAtCustomUpY = std::bit_cast<float_t*>     (base_game + 0xCC2B5E0);
+      ptr_CameraLookAtCustomUpZ = std::bit_cast<float_t*>     (base_game + 0xCC2B5E4);
+      ptr_CameraRollDegrees     = std::bit_cast<float_t*>     (base_game + 0xCC2B5A8);
+      ptr_CameraNear            = std::bit_cast<float_t*>     (base_game + 0xCC2B5C0);
+      ptr_CameraFar             = std::bit_cast<float_t*>     (base_game + 0xCC2B770);
+      ptr_CameraFovVertDegrees  = std::bit_cast<float_t*>     (base_game + 0xCC2B5AC);
+      ptr_CameraRollDegrees     = std::bit_cast<float_t*>     (base_game + 0xCC2B5A8);
+      ptr_AspectOffsetRight     = std::bit_cast<float_t*>     (base_game + 0xCC2B5C8);
+      ptr_AspectOffsetLeft      = std::bit_cast<float_t*>     (base_game + 0xCC2B5CC);
+      ptr_AspectOffsetDown      = std::bit_cast<float_t*>     (base_game + 0xCC2B5D0);
+      ptr_AspectOffsetUp        = std::bit_cast<float_t*>     (base_game + 0xCC2B5D4);
+      ptr_CameraState           = std::bit_cast<CameraState*> (base_game + 0x1575300);
+   }
+   
+   //from obj @ ptr
+   bool IsMenu()
+   {
+      uintptr_t obj = *ptr_menuFlagPtr;
+      if (obj == 0) return false;
+      return (*std::bit_cast<uint8_t*>(obj + 0x780) & 0x1) != 0;
+   }
+
+   bool IsPausedInPV()
+   {
+      return IsMenu() && *ptr_pvTimeSec > 0.f;
+   }
+
+   bool IsMenuButNotPausedInPV()
+   {
+      return IsMenu() && *ptr_pvTimeSec <= 0.f;
    }
 }
 
@@ -329,7 +537,7 @@ namespace RenderTracker // partial
 namespace UserSettingsMisc
 {
    bool is_draw_game_ui = true;
-   bool is_draw_game_ui_text = true;
+   uint8_t draw_game_ui_text = 1;
    bool is_skip_until_ui = false;
    
    bool imgui_readme_done = false;
@@ -409,7 +617,7 @@ namespace OutputHandling
    bool IsHDR10() { return swapchain_upgrade_type == SwapchainUpgradeType::HDR10; }
    bool IsSDR8bit() { return swapchain_upgrade_type == SwapchainUpgradeType::None; }
 
-   void OnDLLAttach()
+   void OnDLLMainAttachEarly()
    {
       // scRGB rgba16f
       swapchain_upgrade_type         = SwapchainUpgradeType::scRGB;
@@ -510,6 +718,7 @@ namespace ShaderHashesLists
    };
    
    constexpr uint32_t Final = 0x56443BE9;
+   constexpr uint32_t FinalMagnify = 0xFF4E2010; // magnify_diff2 
    constexpr uint32_t Mov = 0x62D69253;
    constexpr uint32_t UISpritesHPBarDelta = 0xD0162389;
    constexpr uint32_t UISpritesText = 0x7F6C8EC7;
@@ -821,102 +1030,6 @@ namespace ShaderDefineInfo
       if (tooltip && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip(tooltip);
       if (is_show_reset) UIResetButton(d);
       return def;
-   }
-}
-   
-namespace MemoryHack
-{
-   uintptr_t  base_game;
-   uint32_t*  ptr_puiGameLimit;
-   uintptr_t* ptr_menuFlagPtr;
-   char*      ptr_pvNameString;
-   uint32_t*  ptr_pvID;
-   float_t*   ptr_pvTimeSec;
-   float_t*   ptr_pvTimeTotalSec;
-
-   // camera update function address from https://github.com/korenkonder/MMPlusMods/blob/194f5495a17f316b300acf0f97875033b18afd56/src/XSongPack/camera.cpp
-   uint8_t* ptr_CameraLookAtMode; //+0xcc2b5d8
-   
-   float_t* ptr_CameraPosX; //+cc2b590
-   float_t* ptr_CameraPosY; //+cc2b594
-   float_t* ptr_CameraPosZ; //+cc2b598
-   
-   float_t* ptr_CameraTargetX; //+cc2b59c
-   float_t* ptr_CameraTargetY; //+cc2b5a0
-   float_t* ptr_CameraTargetZ; //+cc2b5a4
-
-   float_t* ptr_CameraLookAtCustomUpX; //+cc2b5dc
-   float_t* ptr_CameraLookAtCustomUpY; //+cc2b5e0
-   float_t* ptr_CameraLookAtCustomUpZ; //+cc2b5e4
-   
-   float_t* ptr_CameraFovVertDegrees; //+cc2b5ac
-   float_t* ptr_CameraRollDegrees; //+cc2b5a8
-   
-   float_t* ptr_CameraNear; //+cc2b5c0
-   float_t* ptr_CameraFar; //+cc2b770
-
-   float_t* ptr_AspectOffsetRight; //+cc2b5c8
-   float_t* ptr_AspectOffsetLeft; //+cc2b5cc
-   float_t* ptr_AspectOffsetDown; //+cc2b5d0
-   float_t* ptr_AspectOffsetUp; //+cc2b5d4
-   
-   struct CameraState
-   {
-      // +164 / +0xA4 g_transform[4][4]
-      // +100 / +0x64 view_project[4][4]
-      // +52 / +0x34 world[3][4]
-   };
-   CameraState* ptr_CameraState = nullptr; //+0x1575300
-   
-   void OnInit()
-   {
-      base_game = std::bit_cast<uintptr_t>(GetModuleHandleA("DivaMegaMix.exe"));
-      [[unlikely]] if (base_game == 0) MessageBoxA(nullptr, "FATAL!\nFailed to get the base address of exe.", "Luma", MB_ICONERROR);
-      ptr_puiGameLimit      = std::bit_cast<uint32_t*>   (base_game + 0x14ABBB8);
-      ptr_menuFlagPtr       = std::bit_cast<uintptr_t*>  (base_game + 0x11481E8); // to object
-      ptr_pvNameString      = std::bit_cast<char*>       (base_game + 0x12EF228); // can fail
-      ptr_pvID              = std::bit_cast<uint32_t*>   (base_game + 0x12B6350); // there are also like 5 other addresses
-      ptr_pvTimeSec         = std::bit_cast<float_t*>    (base_game + 0x12EF66C); // float
-      ptr_pvTimeTotalSec    = std::bit_cast<float_t*>    (base_game + 0x12EF668); // float
-
-      ptr_CameraLookAtMode      = std::bit_cast<uint8_t*>     (base_game + 0xCC2B5D8);
-      ptr_CameraPosX            = std::bit_cast<float_t*>     (base_game + 0xCC2B590);
-      ptr_CameraPosY            = std::bit_cast<float_t*>     (base_game + 0xCC2B594);
-      ptr_CameraPosZ            = std::bit_cast<float_t*>     (base_game + 0xCC2B598);
-      ptr_CameraTargetX         = std::bit_cast<float_t*>     (base_game + 0xCC2B59C);
-      ptr_CameraTargetY         = std::bit_cast<float_t*>     (base_game + 0xCC2B5A0);
-      ptr_CameraTargetZ         = std::bit_cast<float_t*>     (base_game + 0xCC2B5A4);
-      ptr_CameraLookAtCustomUpX = std::bit_cast<float_t*>     (base_game + 0xCC2B5DC);
-      ptr_CameraLookAtCustomUpY = std::bit_cast<float_t*>     (base_game + 0xCC2B5E0);
-      ptr_CameraLookAtCustomUpZ = std::bit_cast<float_t*>     (base_game + 0xCC2B5E4);
-      ptr_CameraRollDegrees     = std::bit_cast<float_t*>     (base_game + 0xCC2B5A8);
-      ptr_CameraNear         = std::bit_cast<float_t*>     (base_game + 0xCC2B5C0);
-      ptr_CameraFar          = std::bit_cast<float_t*>     (base_game + 0xCC2B770);
-      ptr_CameraFovVertDegrees      = std::bit_cast<float_t*>     (base_game + 0xCC2B5AC);
-      ptr_CameraRollDegrees     = std::bit_cast<float_t*>     (base_game + 0xCC2B5A8);
-      ptr_AspectOffsetRight     = std::bit_cast<float_t*>     (base_game + 0xCC2B5C8);
-      ptr_AspectOffsetLeft      = std::bit_cast<float_t*>     (base_game + 0xCC2B5CC);
-      ptr_AspectOffsetDown      = std::bit_cast<float_t*>     (base_game + 0xCC2B5D0);
-      ptr_AspectOffsetUp        = std::bit_cast<float_t*>     (base_game + 0xCC2B5D4);
-      ptr_CameraState           = std::bit_cast<CameraState*> (base_game + 0x1575300);
-   }
-   
-   //from obj @ ptr
-   bool IsMenu()
-   {
-      uintptr_t obj = *ptr_menuFlagPtr;
-      if (obj == 0) return false;
-      return (*std::bit_cast<uint8_t*>(obj + 0x780) & 0x1) != 0;
-   }
-
-   bool IsPausedInPV()
-   {
-      return IsMenu() && *ptr_pvTimeSec > 0.f;
-   }
-
-   bool IsMenuButNotPausedInPV()
-   {
-      return IsMenu() && *ptr_pvTimeSec <= 0.f;
    }
 }
    
@@ -1237,52 +1350,22 @@ namespace Camera
       {
          std::memcpy(mat_out, mat_in, sizeof(float) * 12);
       }
-
-      void Mul4x4To3x4(float *mat_out,float *mat_a,float *mat_b)
-      {
-         float fVar1;
-         float fVar2;
-         float fVar3;
-         fVar1 = *mat_a;
-         fVar2 = mat_a[1];
-         fVar3 = mat_a[2];
-         *mat_out = fVar1 * *mat_b + fVar2 * mat_b[4] + fVar3 * mat_b[8];
-         mat_out[1] = fVar2 * mat_b[5] + fVar1 * mat_b[1] + fVar3 * mat_b[9];
-         mat_out[2] = fVar2 * mat_b[6] + fVar1 * mat_b[2] + fVar3 * mat_b[10];
-         mat_out[3] = fVar2 * mat_b[7] + fVar1 * mat_b[3] + fVar3 * mat_b[11] + mat_a[3];
-         fVar1 = mat_a[4];
-         fVar2 = mat_a[5];
-         fVar3 = mat_a[6];
-         mat_out[4] = fVar1 * *mat_b + fVar2 * mat_b[4] + fVar3 * mat_b[8];
-         mat_out[5] = fVar2 * mat_b[5] + fVar1 * mat_b[1] + fVar3 * mat_b[9];
-         mat_out[6] = fVar2 * mat_b[6] + fVar1 * mat_b[2] + fVar3 * mat_b[10];
-         mat_out[7] = fVar2 * mat_b[7] + fVar1 * mat_b[3] + fVar3 * mat_b[11] + mat_a[7];
-         fVar1 = mat_a[8];
-         fVar2 = mat_a[9];
-         fVar3 = mat_a[10];
-         mat_out[8] = fVar1 * *mat_b + fVar2 * mat_b[4] + fVar3 * mat_b[8];
-         mat_out[9] = fVar2 * mat_b[5] + fVar1 * mat_b[1] + fVar3 * mat_b[9];
-         mat_out[10] = fVar2 * mat_b[6] + fVar1 * mat_b[2] + fVar3 * mat_b[10];
-         mat_out[11] = fVar2 * mat_b[7] + fVar1 * mat_b[3] + fVar3 * mat_b[11] + mat_a[11];
-         fVar1 = mat_a[13];
-         fVar2 = mat_a[12];
-         fVar3 = mat_a[14];
-         mat_out[12] = fVar2 * *mat_b + fVar1 * mat_b[4] + fVar3 * mat_b[8];
-         mat_out[13] = fVar1 * mat_b[5] + fVar2 * mat_b[1] + fVar3 * mat_b[9];
-         mat_out[14] = fVar1 * mat_b[6] + fVar2 * mat_b[2] + fVar3 * mat_b[10];
-         mat_out[15] = fVar1 * mat_b[7] + fVar2 * mat_b[3] + fVar3 * mat_b[11] + mat_a[15];
-      }
    }
    
    // 1402fac21, e8 8a 23 1d 00
-   // orig: takes in ptr to "camera state" struct, calls generic Matrix 4x3 * 3x4 to calculate g_transform
-   void __fastcall Camera_ConstructGTransform(uintptr_t camera_state_ptr) // TODO: minor, but hooking this function doesnt jitter reflections and skybox (stars).
+   // orig: takes in ptr to "camera state" (idk real name) struct, calls generic Matrix 4x3 * 3x4 to calculate g_transform
+   using CameraFunction = void (__fastcall *)(uintptr_t);
+   CameraFunction OriginalConstructGTransform = nullptr;
+   
+   void __fastcall ConstructGTransform(uintptr_t camera_state_ptr) // TODO: minor, but hooking this function doesnt jitter reflections and skybox (stars).
    {
-      // orig function // TODO: should we call the original? any other mod hooking?
+      // orig function
+      OriginalConstructGTransform(camera_state_ptr);
+      
       float* g_transform = std::bit_cast<float*>(camera_state_ptr + 0xa4);
       float* view_proj = std::bit_cast<float*>(camera_state_ptr + 0x64);
       float* world = std::bit_cast<float*>(camera_state_ptr + 0x34);
-      Matrix::Mul4x4To3x4(g_transform, view_proj, world); // this matrix gets used by moving objects later too
+      // Matrix::Mul4x4To3x4(g_transform, view_proj, world); // this matrix gets used by moving objects later too
 
       // apply jitter
       Jitter::CalculateSetApply(g_transform);
@@ -1300,74 +1383,25 @@ namespace Camera
       // MatrixCopy4x4(&mat_view.m00, mat_view1);
    }
 
-   void OnInit()
+   void OnDLLMainLate(HMODULE hModule, DWORD ul_reason_for_call)
    {
-      constexpr uintptr_t offset = 0x02FAC21;
+      // gatekeep: attach only
+      if (ul_reason_for_call != DLL_PROCESS_ATTACH) return;
+      
+      constexpr uintptr_t offset_call = 0x02FAC21;
+      constexpr uintptr_t offset_target = 0x04CCFB0;
       constexpr std::array<uint8_t, 5> pattern = { 0xE8, 0x8A, 0x23, 0x1D, 0x00 };
-      if (!MemoryHack::base_game)
+      
+      // verify CALL
+      if (!MemoryHack::CheckMemoryPattern(MemoryHack::base_game + offset_call, pattern.data(), pattern.size()))
       {
-         MessageBoxA(nullptr, "FATAL!\nFailed to find the game module for the camera hook.", "Luma", MB_ICONERROR);
-         std::exit(1);
+         MessageBoxA(nullptr, "FATAL! Camera hook:\nCALL mismatch.", "Luma", MB_ICONERROR);
+         std::exit(EXIT_FAILURE);
       }
 
-      // TODO: AI recommended this. maybe use MinHook instead? or do like XSongPack Windows API detours?
-      // TODO: make generic function in MemoryHack
-      auto call_site = std::bit_cast<uint8_t*>(MemoryHack::base_game + offset);
-      if (std::memcmp(call_site, pattern.data(), pattern.size()) != 0)
-      {
-         MessageBoxA(nullptr, "FATAL!\nFailed to verify camera matrix function.", "Luma", MB_ICONERROR);
-         std::exit(1);
-      }
-
-      // CALL the nearby relay, which jumps to the replacement without changing its arguments.
-      constexpr size_t relay_size = 14;
-      auto relay = static_cast<uint8_t*>(System::VirtualAllocNear(call_site + 5, relay_size, PAGE_READWRITE));
-      if (!relay)
-      {
-         MessageBoxA(nullptr, "FATAL!\nFailed to allocate camera hook relay.", "Luma", MB_ICONERROR);
-         std::exit(1);
-      }
-
-      const auto src = reinterpret_cast<uintptr_t>(call_site + 5);
-      const auto dst = reinterpret_cast<uintptr_t>(relay);
-      const int64_t disp64 = static_cast<int64_t>(dst) - static_cast<int64_t>(src);
-      if (disp64 < INT32_MIN || disp64 > INT32_MAX)
-      {
-         MessageBoxA(nullptr, "FATAL!\nCamera hook relay out of rel32 range.", "Luma", MB_ICONERROR);
-         std::exit(1);
-      }
-
-      // FF 25 00 00 00 00 = JMP qword ptr [RIP]; the following 8 bytes hold the destination.
-      constexpr std::array<uint8_t, 6> jump = { 0xFF, 0x25, 0, 0, 0, 0 };
-      const auto hook_address = reinterpret_cast<uintptr_t>(&Camera_ConstructGTransform);
-      ASSERT(sizeof(hook_address) == 8);
-      std::memcpy(relay, jump.data(), jump.size());
-      std::memcpy(relay + jump.size(), &hook_address, sizeof(hook_address));
-      DWORD relay_protect = 0;
-      if (!VirtualProtect(relay, relay_size, PAGE_EXECUTE_READ, &relay_protect) ||
-          !FlushInstructionCache(GetCurrentProcess(), relay, relay_size))
-      {
-         MessageBoxA(nullptr, "FATAL!\nFailed to prepare camera hook relay.", "Luma", MB_ICONERROR);
-         std::exit(1);
-      }
-
-      DWORD old_protect = 0;
-      if (!VirtualProtect(call_site, pattern.size(), PAGE_EXECUTE_READWRITE, &old_protect))
-      {
-         MessageBoxA(nullptr, "FATAL!\nVirtualProtect failed for camera hook.", "Luma", MB_ICONERROR);
-         std::exit(1);
-      }
-
-      const int32_t displacement = static_cast<int32_t>(disp64);
-      std::memcpy(call_site + 1, &displacement, sizeof(displacement));
-
-      DWORD temp = 0;
-      if (!VirtualProtect(call_site, pattern.size(), old_protect, &temp) ||
-          !FlushInstructionCache(GetCurrentProcess(), call_site, pattern.size()))
-      {
-         MessageBoxA(nullptr, "FATAL!\nFailed to finish camera hook patch.", "Luma", MB_ICONERROR);
-         std::exit(1);
-      }
+      // hook
+      OriginalConstructGTransform = reinterpret_cast<CameraFunction>(MemoryHack::base_game + offset_target);
+      MemoryHack::HookDetour(reinterpret_cast<PVOID*>(&OriginalConstructGTransform), reinterpret_cast<PVOID>(&ConstructGTransform), "Camera::ConstructGTransform");
    }
 
    void OnLoad()
@@ -1410,10 +1444,10 @@ namespace HighFPS
       [[likely]] if (change_count != 0) return;
       
       // HighFrameRate.dll?
-      has_high_frame_rate_mod = GetModuleHandleA("HighFrameRate.dll") != nullptr;
+      has_high_frame_rate_mod = Installation::DLLs::HighFrameRate;
 
       // zzz_display_commander.addon64?
-      has_display_commander = GetModuleHandleA("zzz_display_commander_megamix.addon64") != nullptr;
+      has_display_commander = Installation::DLLs::zzz_display_commander_megamix;
 
       // disable if other mods are present
       if (has_display_commander || has_high_frame_rate_mod) enabled = false;
@@ -1976,17 +2010,83 @@ namespace AntiAliasing
    }
 }
 
-namespace SSAA // detects https://github.com/korenkonder/MMPlusMods/blob/master/src/SSAAEnable/dllmain.cpp
+namespace SSAA
 {
-   // SSAA detection
-   bool enabled = false;
-   static int8_t enabled_dll = -1; // -1 = not checked, 0 = not present, 1 = present
-
+   bool enabled = false; // SSAA detection, true based on render vs output res
+   
+   bool override_ssaa = false; // user override
+   constexpr auto reshadesave_override_ssaa = "SSAAOverride";
+   
    constexpr const char* Luma_MegaMix_Final = "Luma_MegaMix_Final"; // file & shader name
+
+   // https://github.com/korenkonder/MMPlusMods/blob/master/src/SSAAEnable/dllmain.cpp // TODO: del as mod already does this
+   namespace Hack
+   {
+      // CALL: 1402b64f9, e8 f2 12 22 00
+      // Target: 1404d77f0
+      // Renderer_SomeInitFromParams (undefined4 ssaa, undefined4 hd_res, undefined4 ss_alpha_mask, undefined1 npr, char a5)
+      // Renderer_SomeInitFromParams (DAT_1414ab974._4_4_,DAT_1414ab97c,DAT_1414ab980._1_1_,DAT_1414ab984 - 1U < 2);
+
+      using RenderInitFunction = void(__fastcall*)(uint32_t, uint32_t, uint32_t, uint8_t, uint8_t);
+      RenderInitFunction OriginalRenderInit = nullptr;
+
+      // bruuhh. this only exec ONCE the for the whole process!
+      // hd_res is dumb. 0 = 100%, while anything else = lowest resolution possible!?!?
+      // execs after LoadConfigs()
+      void __fastcall RenderInit(uint32_t ssaa, uint32_t hd_res, uint32_t ss_alpha_mask, uint8_t npr, uint8_t a5)
+      {
+         uint32_t ssaa_new = override_ssaa;
+         uint32_t hd_res_new = ssaa_new > 0 ? 0 : hd_res;
+         reshade::log::message(reshade::log::level::info, std::format("SSAA::RenderInit(): Called with ssaa={}, hd_res={}, ss_alpha_mask={}, npr={}, a5={}. Override to ssaa={}, hd_res={}.", ssaa, hd_res, ss_alpha_mask, npr, a5, ssaa_new, hd_res_new).c_str());
+         
+         OriginalRenderInit(ssaa_new, hd_res, ss_alpha_mask, npr, a5);
+
+         // static bool override_ssaa_prev = override_ssaa;
+         // if (override_ssaa_prev != override_ssaa)
+         // {
+         //    override_ssaa_prev = override_ssaa;
+         //    reshade::log::message(reshade::log::level::info, std::format("SSAA: RenderInit() switched to {}.", override_ssaa ? "enabled" : "disabled").c_str());
+         //    ResetAllGraphicsStates(true);
+         // }
+         // override_ssaa_prev = override_ssaa;
+      }
+
+      void Hook()
+      {
+         if (Installation::DLLs::SSAAEnabled) return;
+         // if (!DEVELOPMENT) return;
+
+         constexpr uintptr_t offset_call = 0x02b64f9;
+         constexpr uintptr_t offset_target = 0x04d77f0;
+         constexpr std::array<uint8_t, 5> pattern = { 0xE8, 0xF2, 0x12, 0x22, 0x00 };
+
+         // verify CALL
+         if (!MemoryHack::CheckMemoryPattern(MemoryHack::base_game + offset_call, pattern.data(), pattern.size()))
+         {
+            MessageBoxA(nullptr, "FATAL! SSAA hook:\nCALL mismatch.", "Luma", MB_ICONERROR);
+            std::exit(EXIT_FAILURE);
+         }
+
+         // hook
+         OriginalRenderInit = reinterpret_cast<RenderInitFunction>(MemoryHack::base_game + offset_target);
+         MemoryHack::HookDetour(reinterpret_cast<PVOID*>(&OriginalRenderInit), reinterpret_cast<PVOID>(&RenderInit), "SSAA::RenderInit");
+      }
+   }
+
+   void OnDLLMainLate(HMODULE hModule, DWORD ul_reason_for_call)
+   {
+      if (ul_reason_for_call != DLL_PROCESS_ATTACH) return;
+      Hack::Hook();
+   }
    
    void OnInit()
    {
       native_shaders_definitions.emplace(CompileTimeStringHash(Luma_MegaMix_Final), ShaderDefinition{ Luma_MegaMix_Final, reshade::api::pipeline_subobject_type::pixel_shader, nullptr, "main", {{"CUSTOM_SSAA", "1"}} });
+   }
+
+   void OnLoad()
+   {
+      if (DEVELOPMENT) reshade::get_config_value(nullptr, NAME, reshadesave_override_ssaa, override_ssaa);
    }
 
    void OnRenderResolutionFound(uint2 render_resolution, DeviceData& device_data)
@@ -1996,11 +2096,10 @@ namespace SSAA // detects https://github.com/korenkonder/MMPlusMods/blob/master/
       uint native_pix = device_data.output_resolution.x * device_data.output_resolution.y;
       uint thres = native_pix * 1.1f;
       enabled = rtv_pix > thres;
-
-      if (enabled_dll == -1) enabled_dll = GetModuleHandleA("SSAAEnable.dll") != nullptr ? 1 : 0;
-      enabled |= enabled_dll == 1;
       
-      reshade::log::message(reshade::log::level::info, std::format("SSAA::OnRenderResolutionFound(): SSAA {} (Render: {}x{}, Output: {}x{}, DLL: {})", enabled ? "enabled" : "disabled", render_resolution.x, render_resolution.y, device_data.output_resolution.x, device_data.output_resolution.y, enabled_dll).c_str());
+      enabled |= Installation::DLLs::SSAAEnabled != nullptr;
+      
+      reshade::log::message(reshade::log::level::info, std::format("SSAA::OnRenderResolutionFound(): SSAA {} (Render: {}x{}, Output: {}x{}, DLL: {})", enabled ? "enabled" : "disabled", render_resolution.x, render_resolution.y, device_data.output_resolution.x, device_data.output_resolution.y, Installation::DLLs::SSAAEnabled != nullptr).c_str());
    }
    
    // normal Final isn't drawn when SSAA. we must find other ways to check
@@ -2009,7 +2108,7 @@ namespace SSAA // detects https://github.com/korenkonder/MMPlusMods/blob/master/
       // gatekeep: enabled
       if (!enabled) return false;
 
-      // gatekeep: always sprite_simplest_0x26AF16B8
+      // gatekeep: ps 
       if (ps != 0x26AF16B8) return false;
 
       // gatekeep: when not drawn tonemap (pause or whatever)
@@ -8297,8 +8396,6 @@ namespace RenderTracker // partial
 
 namespace UserPresets
 {
-   bool is_renderwhilepausedll = false;
-   
    namespace Quality
    {
       struct UserPreset
@@ -8445,11 +8542,27 @@ namespace UserPresets
          ShaderDefineInfo::Set(ShaderDefineInfo::CUSTOM_PS4BLUR_1, enable);
       }
    }
-
-   void OnInit()
-   {
-      is_renderwhilepausedll = GetModuleHandleA("RenderWhilePaused.dll") != nullptr ? 1 : 0;
-   }
+}
+   
+void ResetAllGraphicsStates(bool is_resolution_changed)
+{
+   // event
+   RenderTracker::OnInitSwapchain();
+   MSAA::OnInitSwapchain();
+   SeparableUI::OnInitSwapchain(is_resolution_changed);
+   XeGTAO::OnInitSwapchain(is_resolution_changed);
+   SSS::HardReset();
+   Bloom::HardReset();
+   SpotLightShadows::HardReset();
+   AntiAliasing::HardReset();
+   DepthOfField::HardReset();
+   PS4Blur::HardReset();
+#if DEVELOPMENT
+   LUTBuilderScan::OnInitSwapchain();
+#endif
+   ShadowMap::HardReset();
+   DuplicateWorldReflections::HardReset();
+   PictureInPicture::OnInitSwapchain();
 }
 } // unnamed namespace
 
@@ -8464,11 +8577,6 @@ public:
       // force same version before load to not reset settings
       reshade::set_config_value(nullptr, NAME, "Version", Globals::VERSION); // TODO: WHY IS THIS TROLLING?!?!?
       
-      // event early
-      MemoryHack::OnInit();
-      Camera::OnInit();
-      OutputHandling::OnInit();
-      
       // ShaderDefines
       ShaderDefineInfo::OnInit();
       if (!DEVELOPMENT) ShaderDefineInfo::Set(DEVELOPMENT_HASH, false);
@@ -8478,6 +8586,7 @@ public:
       luma_data_cbuffer_index = 12;
 
       // event
+      OutputHandling::OnInit();
       ShaderHashesLists::OnInit();
       SSAA::OnInit();
       XeGTAO::OnInit();
@@ -8490,7 +8599,6 @@ public:
       DepthOfField::OnInit();
       MSAA::OnInit();
       SpotLightShadows::OnInit();
-      UserPresets::OnInit();
       
       // GameSettings default
       // default_luma_global_game_settings.TonemapperRolloffStart = cb_luma_global_settings.GameSettings.TonemapperRolloffStart = 36.f;
@@ -8569,27 +8677,6 @@ public:
       message(reshade::log::level::info, "OnCreateDevice()");
    }
 
-   void OnInitSwapchain_ResetEvent(bool is_resolution_changed)
-   {
-      // event
-      RenderTracker::OnInitSwapchain();
-      SeparableUI::OnInitSwapchain(is_resolution_changed);
-      XeGTAO::OnInitSwapchain(is_resolution_changed);
-      SSS::HardReset();
-      Bloom::HardReset();
-      SpotLightShadows::HardReset();
-      AntiAliasing::HardReset();
-      DepthOfField::HardReset();
-      PS4Blur::HardReset();
-#if DEVELOPMENT
-      LUTBuilderScan::OnInitSwapchain();
-#endif
-      // UISeparation::ResetOnSwapchain();
-      ShadowMap::HardReset();
-      DuplicateWorldReflections::HardReset();
-      PictureInPicture::OnInitSwapchain();
-   }
-
    void OnInitSwapchain(reshade::api::swapchain* swapchain) override
    {
       // log
@@ -8610,9 +8697,9 @@ public:
       if (is_resolution_changed) reshade::log::message(reshade::log::level::info, std::format("OnInitSwapchain(): resolution changed to {}x{} {}hz", device_data.output_resolution.x, device_data.output_resolution.y, SwapchainInfo::refresh_rate).c_str());
 
       // event
-      OnInitSwapchain_ResetEvent(is_resolution_changed);
+      Installation::OnInitSwapchain(SwapchainInfo::change_count);
+      ResetAllGraphicsStates(is_resolution_changed);
       HighFPS::OnInitSwapchain(SwapchainInfo::change_count);
-      MSAA::OnInitSwapchain();
 
       // ++
       SwapchainInfo::change_count++;
@@ -8629,7 +8716,7 @@ public:
       // RenderTracker
       RenderTracker::OnDrawOrDispatchOverride(native_device, native_device_context, cmd_list_data, device_data, ps);
 
-      auto IsDrawFinal = [&]() -> bool { return ps == ShaderHashesLists::Final || SSAA::IsFinalDrawing(native_device, native_device_context, cmd_list_data, device_data, ps); };
+      auto IsDrawFinal = [&]() -> bool { return ps == ShaderHashesLists::Final /*|| ps == ShaderHashesLists::FinalMagnify*/ || SSAA::IsFinalDrawing(native_device, native_device_context, cmd_list_data, device_data, ps); };
 
       // is_skip_until_ui
       [[unlikely]] if (UserSettingsMisc::is_skip_until_ui && RenderTracker::HasAllOriginalResources())
@@ -8861,9 +8948,12 @@ public:
          if (!UserSettingsMisc::is_draw_game_ui) return DrawOrDispatchOverrideType::Skip;
 
          //skip SpritesText
-         if (!UserSettingsMisc::is_draw_game_ui_text
-            && ps == ShaderHashesLists::UISpritesText)
-            return DrawOrDispatchOverrideType::Skip; 
+         if (ps == ShaderHashesLists::UISpritesText)
+         {
+            if (UserSettingsMisc::draw_game_ui_text == 0) return DrawOrDispatchOverrideType::Skip; 
+            else if (UserSettingsMisc::draw_game_ui_text == 2 && MemoryHack::IsPausedInPV()) return DrawOrDispatchOverrideType::Skip;
+         }
+            
          
          // //UI Transparency: Replace RTV
          // if (cb_luma_global_settings.GameSettings.UITransparency < 1.f)
@@ -8981,7 +9071,7 @@ public:
       reshade::get_config_value(runtime, NAME, "RCAS", cb_luma_global_settings.GameSettings.RCAS);
       
       reshade::get_config_value(runtime, NAME, "IsUI", UserSettingsMisc::is_draw_game_ui);
-      reshade::get_config_value(runtime, NAME, "IsUIText", UserSettingsMisc::is_draw_game_ui_text);
+      int draw_game_ui_text_int = 1; reshade::get_config_value(runtime, NAME, "IsUIText", draw_game_ui_text_int); UserSettingsMisc::draw_game_ui_text = draw_game_ui_text_int;
       reshade::get_config_value(runtime, NAME, "IsSkipUntilUI", UserSettingsMisc::is_skip_until_ui); if (ShaderDefineInfo::GetB(ShaderDefineInfo::CUSTOM_SEPARABLEUI)) UserSettingsMisc::is_skip_until_ui = false;
       reshade::get_config_value(runtime, NAME, "UITransparency", cb_luma_global_settings.GameSettings.UITransparency);
 
@@ -9002,6 +9092,7 @@ public:
       Bloom::OnLoad(runtime);
       SpotLightShadows::OnLoad(runtime);
       AntiAliasing::OnLoad(runtime);
+      SSAA::OnLoad();
       DepthOfField::OnLoad(runtime);
       ShadowMap::OnLoad(runtime);
       DuplicateWorldReflections::OnLoad(runtime);
@@ -9137,7 +9228,7 @@ public:
          if (ImGui::Button("On (PS4 Outlier)")) UserPresets::PS4::Apply(true);
          ImGui::BulletText("Consider:"); ImGui::SameLine(); if (ImGui::Button("Future Tone UI by CoolChar (GameBanana)")) OpenURL("https://gamebanana.com/mods/471147");
          
-         if (!UserPresets::is_renderwhilepausedll)
+         if (!Installation::DLLs::RenderWhilePaused)
          {
             ImGui::NewLine();
             DrawColoredSubHeader("If you wish to start tinkering:");
@@ -9168,7 +9259,7 @@ public:
             [[unlikely]] if (!read)
             {
                read = true;
-               auto hModule = GetModuleHandleA("HighFrameRate.dll");
+               auto hModule = Installation::DLLs::HighFrameRate;
                if (hModule)
                {
                   path = Installation::GetModulePath(hModule);
@@ -9863,16 +9954,37 @@ public:
          ImGui::NewLine();
          DrawColoredSubHeader("Super Sampling (SSAA): Bruteforce higher internal resolution.");
 
-         if (!SSAA::enabled && ImGui::Button("Download SSAA Enabled by korenkonder")) OpenURL("https://github.com/korenkonder/MMPlusMods/releases#release-SSAAEnable-1.03");
+         if (DEVELOPMENT && !Installation::DLLs::SSAAEnabled)
+         {
+            static bool override_ssaa_prev = SSAA::override_ssaa;
+            
+            if (ImGui::Checkbox("Enable", &SSAA::override_ssaa))
+               reshade::set_config_value(runtime, NAME, SSAA::reshadesave_override_ssaa, SSAA::override_ssaa);
+            
+            if (override_ssaa_prev != SSAA::override_ssaa)
+            {
+               ImGui::SameLine();
+               if (ImGui::Button("Restart Game"))
+                  Installation::RestartProcess();
+            }
+         }
+         else
+         {
+            if (!Installation::DLLs::SSAAEnabled && ImGui::Button("Download SSAA Enabled by korenkonder")) OpenURL("https://github.com/korenkonder/MMPlusMods/releases#release-SSAAEnable-1.03");
+            else
+            {
+               ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1.f));
+               ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Enabled! (%dx%d)", RenderTracker::res_main_color_size.x,  RenderTracker::res_main_color_size.y);
+               ImGui::PopStyleColor();
+            }
+         }
          
          if (!SSAA::enabled) ImGui::BeginDisabled();
          {
             ShaderDefineInfo::UIDropDown(ShaderDefineInfo::CUSTOM_SSAA_FILTER, "Filter", { "Bilinear (Vanilla, Wasteful/Crude)", "Box (Average of 4 Inner Pixels)", "Mitchell-Netravali (4x4, Overkill?)" }, "The filter used to downsample.");
          }
          if (!SSAA::enabled) ImGui::EndDisabled();
-         // ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1.f));
-         // ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Render Resolution: %dx%d", RenderTracker::res_main_color_size.x,  RenderTracker::res_main_color_size.y);
-         // ImGui::PopStyleColor();
+
 
          ImGui::NewLine();
          DrawColoredSubHeader("Multisample (MSAA): One color sample is resolved by multiple depth samples detecting spatial edges.");
@@ -9944,7 +10056,7 @@ public:
             if (ImGui::Button("nvngx_dlss.dll (TechPowerUp)")) OpenURL("https://www.techpowerup.com/download/nvidia-dlss-dll/");
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Download latest and put dll file next to the game's exe.");
          }
-         if (!UserPresets::is_renderwhilepausedll)
+         if (!Installation::DLLs::RenderWhilePaused)
          {
             ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.5f, 0.5f, 1.f));
             ImGui::BulletText("Requires:");
@@ -10086,7 +10198,7 @@ public:
             [[unlikely]] if (!read)
             {
                read = true;
-               auto hModule = GetModuleHandleA("XSongPack.dll");
+               auto hModule = Installation::DLLs::XSongPack;
                if (hModule)
                {
                   path = Installation::GetModulePath(hModule);
@@ -10260,7 +10372,7 @@ public:
                                                                                                                                                                                  "\nbright colors turn pale faster."
                                                                                                                                                                                  "\n"
                                                                                                                                                                                  "\n[Enhanced Faithful]"
-                                                                                                                                                                                 "\nMore stringent to shift like original,");
+                                                                                                                                                                                 "\nMore stringent to shift like original.");
          ImGui::EndDisabled();
 
          if (is_sdr) ShaderDefineInfo::UIToggleCheckmark(ShaderDefineInfo::CUSTOM_HDRTONEMAPONSDR, "Allow Use In SDR", "Use the new tonemap also in SDR.", false);
@@ -10303,7 +10415,7 @@ public:
       // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
 
       ImGui::PushID("###UI");
-      if (DrawCollapsingHeaderEnabledColored("UI", !UserSettingsMisc::is_draw_game_ui || !UserSettingsMisc::is_draw_game_ui_text || UserSettingsMisc::is_skip_until_ui || ShaderDefineInfo::GetB(ShaderDefineInfo::CUSTOM_SEPARABLEUI)))
+      if (DrawCollapsingHeaderEnabledColored("UI", !UserSettingsMisc::is_draw_game_ui || !UserSettingsMisc::draw_game_ui_text || UserSettingsMisc::is_skip_until_ui || ShaderDefineInfo::GetB(ShaderDefineInfo::CUSTOM_SEPARABLEUI)))
       {
          DrawColoredSubHeader("Allow UI to draw?");
          
@@ -10312,12 +10424,17 @@ public:
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Toggle UI.\nIf off, will discard all UI sprite shaders after scene rendering.");
          DrawResetButton(UserSettingsMisc::is_draw_game_ui, true, "IsUI", runtime);
-         
-         if (ImGui::Checkbox("Draw UI Text", &UserSettingsMisc::is_draw_game_ui_text))
-            reshade::set_config_value(runtime, NAME, "IsUIText", UserSettingsMisc::is_draw_game_ui_text);
+
+         int draw_game_ui_text_int = UserSettingsMisc::draw_game_ui_text;
+         if (ImGui::Combo("Draw UI Text", &draw_game_ui_text_int, "Off\0On\0On (if not paused in PV)\0"))
+         {
+            reshade::set_config_value(runtime, NAME, "IsUIText", draw_game_ui_text_int);
+            UserSettingsMisc::draw_game_ui_text = draw_game_ui_text_int;
+         }
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Skips text (at least subtitles) after scene rendering.");
-         DrawResetButton(UserSettingsMisc::is_draw_game_ui_text, true, "IsUIText", runtime);
+         if (DrawResetButton(draw_game_ui_text_int, 1, "IsUIText", runtime))
+            UserSettingsMisc::draw_game_ui_text = draw_game_ui_text_int;
 
          ImGui::BeginDisabled(ShaderDefineInfo::GetB(ShaderDefineInfo::CUSTOM_SEPARABLEUI));
          if (ImGui::Checkbox("Skip Until UI", &UserSettingsMisc::is_skip_until_ui))
@@ -10520,7 +10637,7 @@ public:
       
       if (UserSettingsMisc::imgui_show_advanced && !is_sdr && ImGui::CollapsingHeader("Fake/Auto HDR (DEPRECATED)"))
       {
-         DrawColoredSubHeader("Now deprecated, this fakes HDR extension for some SDR content.");
+         DrawColoredSubHeader("Now deprecated, this does naive/fake luminance based HDR extension for some SDR content.");
          
          {
             bool def = ShaderDefineInfo::UIToggleCheckmark(ShaderDefineInfo::CUSTOM_UPSCALE_MOV, "Upscale FMV", "Apply an inverse tonemapper to SDR movies.");
@@ -10789,7 +10906,7 @@ public:
       if (ImGui::Checkbox("Hide README", &UserSettingsMisc::imgui_readme_done)) reshade::set_config_value(runtime, NAME, "UIIsReadmeDone", UserSettingsMisc::imgui_readme_done);
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Show README again.");
 
-      if (ImGui::Button("Panic Reset (Use only at Main Menu!)")) OnInitSwapchain_ResetEvent(false);
+      if (ImGui::Button("Panic Reset (Use only at Customization screen!)")) ResetAllGraphicsStates(false);
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("If anything acts up, try this to reset all modules as if the game restarted or resolution changed.");
       
       ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
@@ -10806,7 +10923,7 @@ public:
       {
          DrawColoredSubHeader("Delete 2 files and 1 folder.");
          
-         ImGui::Bullet(); ImGui::SameLine(); if (ImGui::Button("Open the game folder.")) OpenFilePath(Installation::path_exe.string().c_str());
+         ImGui::Bullet(); ImGui::SameLine(); if (ImGui::Button("Open the game folder.")) OpenFilePath(Installation::Paths::exe.string().c_str());
          ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Delete \"dxgi.dll\"");
          ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Delete \"Luma-Project Diva Mega Mix.addon\"");
          ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Delete \"Luma\"");
@@ -10816,6 +10933,19 @@ public:
       ImGui::Separator();
 #endif
    }
+
+#if DEVELOPMENT
+   void DrawImGuiDevSettings(DeviceData& device_data) override
+   {
+      ImGui::Separator();
+
+      // // FUN_1402b7870(char param_1)
+      // using RandomFunction = void(__fastcall*)(char);
+      // static RandomFunction random_function = reinterpret_cast<RandomFunction>(MemoryHack::base_game + 0x02b7870);
+      if (ImGui::Button("Random Function Test 0")) SSAA::Hack::OriginalRenderInit(0, 0, 0, 0, 0); // TODO: del, this just crashes
+      if (ImGui::Button("Random Function Test 1")) SSAA::Hack::OriginalRenderInit(1, 0, 0, 0, 0);
+   }
+#endif
    
    void PrintImGuiAbout() override
    {
@@ -10845,12 +10975,12 @@ public:
 
       ImGui::NewLine();
       
-      ImGui::Text("Third Party:");
+      ImGui::Text("Third Party Tools:");
       ImGui::BulletText("ReShade");
       ImGui::SameLine(); if (ImGui::Button("Open Site")) OpenURL("https://reshade.me/");
-      ImGui::BulletText("ImGui");
       ImGui::BulletText("RenoDX");
       ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/clshortfuse/renodx");
+      ImGui::BulletText("ImGui");
       ImGui::BulletText("3Dmigoto");
       ImGui::BulletText("Oklab");
       ImGui::BulletText("JzAzBz");
@@ -10866,19 +10996,39 @@ public:
       
       ImGui::NewLine();
 
-      ImGui::Text("Referenced Shader Source Code:");
-      ImGui::BulletText("XeGTAO"); ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/GameTechDev/XeGTAO");
-      ImGui::BulletText("Barbatos XeGTAO (for JointBilateralUpsample())");  ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/BarbatosAWLS/Reshade-Shaders/blob/main/Shaders/BaBa_XeGTAO.fx");
-      ImGui::BulletText("Barbatos DLAA");  ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/BarbatosAWLS/Reshade-Shaders/blob/main/Shaders/BaBa_DLAA-T.fx");
-      ImGui::BulletText("KinoBokeh");  ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/keijiro/KinoBokeh");
-      ImGui::BulletText("Painted-DOF");  ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/ninjamica/Painted-DOF/blob/main/DOF_Paint.fx");
-      ImGui::BulletText("XSongPack.dll (memory addresses)");  ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/korenkonder/MMPlusMods/tree/master/src/XSongPack");
-
-      ImGui::NewLine();
+      ImGui::Text("Referenced Source Code:");
       
-      ImGui::Text("High FPS:");
+      ImGui::PushID("###XeGTAO"); // push to not conflict buttons
+      ImGui::BulletText("XeGTAO"); ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/GameTechDev/XeGTAO");
+      ImGui::PopID();
+
+      ImGui::PushID("###Barbatos XeGTAO");
+      ImGui::BulletText("Barbatos XeGTAO (for JointBilateralUpsample())");  ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/BarbatosAWLS/Reshade-Shaders/blob/main/Shaders/BaBa_XeGTAO.fx");
+      ImGui::PopID();
+
+      ImGui::PushID("###Barbatos DLAA");
+      ImGui::BulletText("Barbatos DLAA");  ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/BarbatosAWLS/Reshade-Shaders/blob/main/Shaders/BaBa_DLAA-T.fx");
+      ImGui::PopID();
+
+      ImGui::PushID("###KinoBokeh");
+      ImGui::BulletText("KinoBokeh");  ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/keijiro/KinoBokeh");
+      ImGui::PopID();
+
+      ImGui::PushID("###Painted-DOF");
+      ImGui::BulletText("Painted-DOF");  ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/ninjamica/Painted-DOF/blob/main/DOF_Paint.fx");
+      ImGui::PopID();
+
+      ImGui::PushID("###XSongPack");
+      ImGui::BulletText("XSongPack.dll (memory addresses)");  ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/korenkonder/MMPlusMods/tree/master/src/XSongPack");
+      ImGui::PopID();
+
+      ImGui::PushID("###Display Commander");
       ImGui::BulletText("SpecialK (memory addresses)"); ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/SpecialKO/SpecialK/blob/6fe51ee1eca4aee26a59e227ee5402ad3b55fcc0/src/plugins/unclassified.cpp#L1264");
-      ImGui::BulletText("Display Commander (limit replacement)"); ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/pmnoxx/display-commander");
+      ImGui::PopID();
+
+      ImGui::PushID("###Display Commander");
+      ImGui::BulletText("Display Commander"); ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/pmnoxx/display-commander");
+      ImGui::PopID();
    }
 };
 
@@ -10893,11 +11043,10 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
       prevent_fullscreen_state = true;
       force_borderless = false;
 
-      // Installation
-      Installation::OnDLLMainEarly(hModule);
-      
-      // swapchain upgrade
-      OutputHandling::OnDLLAttach();
+      // event: early
+      Installation::OnDLLMainAttachEarly(hModule);
+      MemoryHack::OnDLLMainAttachEarly(hModule);
+      OutputHandling::OnDLLMainAttachEarly(); // chooses swapchain upgrade
 
       // texture upgrade
       texture_format_upgrades_type   = TextureFormatUpgradesType::AllowedEnabled;
@@ -10906,7 +11055,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
       };
       texture_format_upgrades_2d_size_filters = 0 | (uint32_t)TextureFormatUpgrades2DSizeFilters::CustomAspectRatio | (uint32_t)TextureFormatUpgrades2DSizeFilters::SwapchainAspectRatio;
       texture_format_upgrades_2d_custom_aspect_ratios = { 16.f / 9.f }; 
-      texture_format_upgrades_2d_aspect_ratio_pixel_threshold = 32; //leeway
+      texture_format_upgrades_2d_aspect_ratio_pixel_threshold = 32; // leeway e.g. 1920x1088
 
       // // samplers
       // enable_samplers_upgrade = true; // even main forward lit breaks for neg lod bias (e.g. sky)
@@ -10918,11 +11067,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
    // Luma core.hpp
    CoreMain(hModule, ul_reason_for_call, lpReserved);
 
-   // ResourceTracker
+   // event: late
    RenderTracker::OnDLLMainAfterCore(ul_reason_for_call);
-
-   // Installation
    Installation::OnDLLMainLate(ul_reason_for_call);
+   Camera::OnDLLMainLate(hModule, ul_reason_for_call);
+   SSAA::OnDLLMainLate(hModule, ul_reason_for_call);
 
    return TRUE;
 } 
