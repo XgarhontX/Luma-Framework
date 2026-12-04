@@ -159,7 +159,7 @@ void main(
   }
   // o0.xyz = r0.xyz; return; // debug
 
-  r0.xyz = Tonemap_Do(colorUntonemapped, r0.xyz, v1.xy, g_textures_0_/* , g_tone_offset */);
+  r0.xyz = Tonemap_Do(colorUntonemapped, r0.xyz, v1.xy, g_textures_0_, g_tone_scale, g_tone_offset);
   // o0.xyz = r0.xyz; return; // debug
 
   //fade

@@ -102,9 +102,9 @@ void main(
   }
 
   // tonemapped
-  r0.xyz = Tonemap_Do(colorUntonemapped, r0.xyz, v1.xy, g_textures_0_/* , g_tone_offset */);
+  r0.xyz = Tonemap_Do(colorUntonemapped, r0.xyz, v1.xy, g_textures_0_, g_tone_scale, g_tone_offset);
 
-  //fade //TODO: add [branch]?
+  //fade
   {
     //type: lerp
     r1.x = cmp(0 < g_fade_color.w);

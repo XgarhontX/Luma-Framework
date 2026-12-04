@@ -1,5 +1,7 @@
 #pragma once
 
+#define DAV_CORE 1
+
 // "_DEBUG" might already be defined in debug?
 // Setting it to 0 causes the compiler to still assume it as defined and that thus we are in debug mode (don't change this manually).
 #ifndef NDEBUG
@@ -570,6 +572,8 @@ namespace
 
       bool force_disable_display_composition = false;
 
+      bool ui_brightness_slider_enabled = true;
+
       //
       // Samplers
       //
@@ -1042,7 +1046,6 @@ namespace
    // Ideally only to be called once on boot and cached
    std::filesystem::path GetShadersRootPath()
    {
-      std::filesystem::path shaders_path = System::GetModulePath();
       shaders_path = shaders_path.parent_path();
       std::string name_safe = Globals::MOD_NAME;
       // Remove the common invalid characters
@@ -11088,18 +11091,18 @@ namespace
             needs_compilation |= shader_defines_data[i].NeedsCompilation();
          }
       }
-#if !DEVELOPMENT && !TEST
-      ImGui::BeginDisabled(!needs_compilation);
-#endif
-      static const std::string reload_shaders_button_title_error = std::string("Reload Shaders ") + std::string(ICON_FK_WARNING);
+// #if !DEVELOPMENT && !TEST
+//       ImGui::BeginDisabled(!needs_compilation);
+// #endif
+      static const std::string reload_shaders_button_title_error = std::string("Reload Shaders ") + std::string(/*ICON_FK_WARNING*/ICON_FK_REFRESH);
       static const std::string reload_shaders_button_title_outdated = std::string("Reload Shaders ") + std::string(ICON_FK_REFRESH);
       // We skip locking "s_mutex_loading" just to read the size of "shaders_compilation_errors".
       // We could maybe check "last_pressed_unload" instead of "IsModActive()", but that wouldn't work in case unloading shaders somehow failed.
       const char* reload_shaders_button_name = shaders_compilation_errors.empty() ? (IsModActive(device_data) ? (needs_compilation ? reload_shaders_button_title_outdated.c_str() : "Reload Shaders") : "Load Shaders") : reload_shaders_button_title_error.c_str();
       bool show_reload_shaders_button = (needs_compilation && !auto_recompile_defines) || !shaders_compilation_errors.empty();
-#if DEVELOPMENT || TEST // Always show...
+// #if DEVELOPMENT || TEST // Always show...
       show_reload_shaders_button = true;
-#endif
+// #endif
       if ((show_reload_shaders_button && ImGui::Button(reload_shaders_button_name)) || (auto_recompile_defines && needs_compilation))
       {
          needs_unload_shaders = false;
@@ -11132,10 +11135,10 @@ namespace
             }
          }
       }
-#if !DEVELOPMENT && !TEST
-      ImGui::EndDisabled();
-#endif
-#if DEVELOPMENT || TEST
+// #if !DEVELOPMENT && !TEST
+//       ImGui::EndDisabled();
+// #endif
+// #if DEVELOPMENT || TEST
 #if LUMA_PATCH_PROVIDERS != 0
       // Patch-specific unload/reload: patches are preserved on unload (bytes never
       // change at runtime), so reload is instant.
@@ -11174,7 +11177,7 @@ namespace
             }
          }
       }
-#endif
+// #endif
 
 #if DEVELOPMENT && _DEBUG // Not usually necessary, takes unnecessary space
       ImGui::SameLine();
@@ -14449,7 +14452,7 @@ namespace
 
                   const float max_white_level = use_os_reference_white_level ? 480.f : 500.f; // Windows SDR Reference White Level max is 480 nits! We use 500 otherwise (both are hardcoded elsewhere too!)
 
-                  if (ImGui::SliderFloat(has_separate_ui_paper_white ? scene_paper_white_name : paper_white_name, &cb_luma_global_settings.ScenePaperWhite, srgb_white_level, max_white_level, "%.f"))
+                  if (ImGui::SliderFloat(has_separate_ui_paper_white ? scene_paper_white_name : paper_white_name, &cb_luma_global_settings.ScenePaperWhite, 1, max_white_level, "%.f"))
                   {
                      cb_luma_global_settings.ScenePaperWhite = max(cb_luma_global_settings.ScenePaperWhite, 0.0);
                      reshade::set_config_value(runtime, NAME, "ScenePaperWhite", cb_luma_global_settings.ScenePaperWhite);
@@ -14515,7 +14518,7 @@ namespace
                Display::IsHDRSupportedAndEnabled(game_window, hdr_supported_display, hdr_enabled_display, device_data.GetMainNativeSwapchain().get());
             }
 
-            if (!force_disable_display_composition)
+            if (/* !force_disable_display_composition */ true)
             {
                DisplayModeType display_mode = cb_luma_global_settings.DisplayMode;
                int display_mode_max = 1;
@@ -14564,7 +14567,7 @@ namespace
                {
                   ImGui::BeginDisabled(!mod_active);
                   // We should this even if "IsModActive()" is false
-                  if (ImGui::SliderFloat("Scene Peak White", &cb_luma_global_settings.ScenePeakWhite, 400.0, 10000.f, "%.f"))
+                  if (ImGui::SliderFloat("Scene Peak White", &cb_luma_global_settings.ScenePeakWhite, 200.0, 1000.f, "%.f"))
                   {
                      if (cb_luma_global_settings.ScenePeakWhite == device_data.default_user_peak_white)
                      {
@@ -14603,8 +14606,8 @@ namespace
                   constexpr bool supports_custom_ui_paper_white_scaling = true; // Currently all "post_process_space_define_index" modes support it (modify the tooltip otherwise)
                   if (has_separate_ui_paper_white)
                   {
-                     ImGui::BeginDisabled(!supports_custom_ui_paper_white_scaling || !mod_active);
-                     if (ImGui::SliderFloat("UI Paper White", supports_custom_ui_paper_white_scaling ? &cb_luma_global_settings.UIPaperWhite : &cb_luma_global_settings.ScenePaperWhite, srgb_white_level, 500.f, "%.f"))
+                     ImGui::BeginDisabled(!supports_custom_ui_paper_white_scaling || !mod_active || !ui_brightness_slider_enabled);
+                     if (ImGui::SliderFloat("UI Paper White", supports_custom_ui_paper_white_scaling ? &cb_luma_global_settings.UIPaperWhite : &cb_luma_global_settings.ScenePaperWhite, 1, 500.f, "%.f"))
                      {
                         cb_luma_global_settings.UIPaperWhite = max(cb_luma_global_settings.UIPaperWhite, 0.0);
                         reshade::set_config_value(runtime, NAME, "UIPaperWhite", cb_luma_global_settings.UIPaperWhite);

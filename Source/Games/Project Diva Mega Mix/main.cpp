@@ -11,8 +11,22 @@
 #include "..\..\Core\core.hpp"
 
 #include <detours/detours.h>
-
+#include <stack>
 #pragma comment(lib, "urlmon.lib") // TODO: safe for PR?
+
+#define INCLUDE_MMPLUSMODSSHARED 0
+#if INCLUDE_MMPLUSMODSSHARED
+#ifdef min
+#undef min
+#endif
+#ifdef max
+#undef max
+#endif
+// https://github.com/korenkonder/MMPlusMods/tree/master
+#include ".\MMPlusModsShared\render_manager.hpp"
+#define min(a,b) (((a) < (b)) ? (a) : (b))
+#define max(a,b) (((a) > (b)) ? (a) : (b))
+#endif
 
 namespace
 {
@@ -71,63 +85,82 @@ void OpenFilePath(const char* path)
    // System::OpenExplorerToFile(path);
 }
 
+template <typename T>
+bool UserConfigGet(const char* key, T& out_val)
+{
+   return reshade::get_config_value(nullptr, NAME, key, out_val);
+}
+   
+template <typename T>
+void UserConfigSet(const char* key, const T& val)
+{
+   reshade::set_config_value(nullptr, NAME, key, val);
+}
+void UserConfigSet(const char* key, const bool& val)
+{
+   reshade::set_config_value(nullptr, NAME, key, val);
+}
+
+void LogMessage(int level, const char* msg)
+{
+   reshade::log::message(static_cast<reshade::log::level>(level), msg);
+}
+
 void ResetAllGraphicsStates(bool is_resolution_changed);
 
 bool IsModEnabled() {return custom_shaders_enabled || !ignore_indirect_upgraded_textures || !ignore_upgraded_samplers;}
-
-float FPSToMilliseconds(float fps) { return fps > 0 ? 1000.f / fps : 0.f; }
-
-namespace TimerTimestamp
-{
-   uint64_t ms_curr = 0;
    
-   struct TimerTimestamp
-   {
-      uint64_t timestamp_start; // saved at create, time when timer was created
-      uint64_t timestamp_finish; // calc at create, time when timer should finish
-      bool is_completed = true;
-
-      bool IsCompleted() const { return is_completed; }
-
-      void Start(float ms)
-      {
-         uint64_t now = ms_curr;
-         timestamp_start = now;
-         timestamp_finish = now + ms;
-         is_completed = false;
-      }
-
-      struct UpdateResults
-      {
-         [[maybe_unused]] bool is_completed_this_call;
-         [[maybe_unused]] float ratio_until_finish;
-      };
-      UpdateResults Update() // Update loop
-      {
-         // already
-         if (IsCompleted()) return {false, 1.f};
-
-         // done this call
-         uint64_t now = ms_curr;
-         if (now >= timestamp_finish) 
-         {
-            is_completed = true;
-            return {true, 1.f};
-         }
-
-         // in progress
-         float ratio_unclamped = static_cast<float>(now - timestamp_start) / static_cast<float>(timestamp_finish - timestamp_start);
-         return {false, std::clamp(ratio_unclamped, 0.f, 1.f)};
-      }
-   };
-
-   TimerTimestamp Default() { return TimerTimestamp{0, 0, true}; }
-   
-   void OnPresent()
-   {
-      ms_curr = GetTickCount64();
-   }
-}
+// namespace TimerTimestamp
+// {
+//    uint64_t ms_curr = 0;
+//    
+//    struct TimerTimestamp
+//    {
+//       uint64_t timestamp_start; // saved at create, time when timer was created
+//       uint64_t timestamp_finish; // calc at create, time when timer should finish
+//       bool is_completed = true;
+//
+//       bool IsCompleted() const { return is_completed; }
+//
+//       void StartMS(float ms)
+//       {
+//          uint64_t now = ms_curr;
+//          timestamp_start = now;
+//          timestamp_finish = now + ms;
+//          is_completed = false;
+//       }
+//
+//       struct UpdateResults
+//       {
+//          [[maybe_unused]] bool is_completed_this_call;
+//          [[maybe_unused]] float ratio_until_finish;
+//       };
+//       UpdateResults Update() // Update loop
+//       {
+//          // already
+//          if (IsCompleted()) return {false, 1.f};
+//
+//          // done this call
+//          uint64_t now = ms_curr;
+//          if (now >= timestamp_finish) 
+//          {
+//             is_completed = true;
+//             return {true, 1.f};
+//          }
+//
+//          // in progress
+//          float ratio_unclamped = static_cast<float>(now - timestamp_start) / static_cast<float>(timestamp_finish - timestamp_start);
+//          return {false, std::clamp(ratio_unclamped, 0.f, 1.f)};
+//       }
+//    };
+//
+//    TimerTimestamp Default() { return TimerTimestamp{0, 0, true}; }
+//    
+//    void OnPresent()
+//    {
+//       ms_curr = GetTickCount64();
+//    }
+// }
 
 #if DEVELOPMENT
 // returns if previewing
@@ -190,9 +223,9 @@ namespace Installation // support for mod manager's config.toml
       void OnDLLMainAttachLate()
       {
          // log all paths
-         reshade::log::message(reshade::log::level::info, std::format("Installation: exe {}", exe.string()).c_str());
-         reshade::log::message(reshade::log::level::info, std::format("Installation: addon {}", addon.string()).c_str());
-         reshade::log::message(reshade::log::level::info, std::format("Installation: shaders {}", shaders.string()).c_str());
+         LogMessage(3, std::format("Installation: exe {}", exe.string()).c_str());
+         LogMessage(3, std::format("Installation: addon {}", addon.string()).c_str());
+         LogMessage(3, std::format("Installation: shaders {}", shaders.string()).c_str());
       }
    }
 
@@ -218,11 +251,11 @@ namespace Installation // support for mod manager's config.toml
          auto HMODULEToString = [](HMODULE hModule) -> std::string { return hModule ? "true" : "false"; };
          
          // log all DLLs
-         reshade::log::message(reshade::log::level::info, std::format("Installation: SSAAEnabled.dll {}", HMODULEToString(SSAAEnabled)).c_str());
-         reshade::log::message(reshade::log::level::info, std::format("Installation: RenderWhilePaused.dll {}", HMODULEToString(RenderWhilePaused)).c_str());
-         reshade::log::message(reshade::log::level::info, std::format("Installation: XSongPack.dll {}", HMODULEToString(XSongPack)).c_str());
-         reshade::log::message(reshade::log::level::info, std::format("Installation: HighFrameRate.dll {}", HMODULEToString(HighFrameRate)).c_str());
-         // reshade::log::message(reshade::log::level::info, std::format("Installation: zzz_display_commander_megamix.addon64 {}", zzz_display_commander_megamix).c_str());
+         LogMessage(3, std::format("Installation: SSAAEnabled.dll {}", HMODULEToString(SSAAEnabled)).c_str());
+         LogMessage(3, std::format("Installation: RenderWhilePaused.dll {}", HMODULEToString(RenderWhilePaused)).c_str());
+         LogMessage(3, std::format("Installation: XSongPack.dll {}", HMODULEToString(XSongPack)).c_str());
+         LogMessage(3, std::format("Installation: HighFrameRate.dll {}", HMODULEToString(HighFrameRate)).c_str());
+         // LogMessage(3, std::format("Installation: zzz_display_commander_megamix.addon64 {}", zzz_display_commander_megamix).c_str());
       }
 
       void OnInitSwapchain(int change_count)
@@ -335,55 +368,758 @@ namespace Installation // support for mod manager's config.toml
 
 namespace MemoryHack
 {
-   uintptr_t  base_game; // non zero! else forced crash
-   uint32_t*  ptr_puiGameLimit;
-   uintptr_t* ptr_menuFlagPtr;
-   char*      ptr_pvNameString;
-   uint32_t*  ptr_pvID;
-   float_t*   ptr_pvTimeSec;
-   float_t*   ptr_pvTimeTotalSec;
+   // TODO: bruh naming convention
+   constexpr uintptr_t base_game = 0x140000000;
+   __forceinline uint32_t*  ptr_puiGameLimit        () {return std::bit_cast<uint32_t*>(base_game + 0x14ABBB8);} // FPS Limit
+   __forceinline char*      ptr_pvNameString        () {return std::bit_cast<char*>    (base_game + 0x12EF228);} // can fail and be dumb
+   __forceinline uint32_t*  ptr_pvID                () {return std::bit_cast<uint32_t*>(base_game + 0x12B6350);}
+   __forceinline float_t*   ptr_pvTimeSec           () {return std::bit_cast<float_t*> (base_game + 0x12EF66C);}
+   __forceinline float_t*   ptr_pvTimeTotalSec      () {return std::bit_cast<float_t*> (base_game + 0x12EF668);}
+   __forceinline uint32_t*  ptr_pvShotNumber        () {return std::bit_cast<uint32_t*>(base_game + 0x12EFF30);} // +12EFF30, 0 if menu, > 0 when playing
+   __forceinline float_t*   ptr_timescaleEffective  () {return std::bit_cast<float_t*> (base_game + 0x14ABB9C);} // +14abb9c
+   __forceinline float_t*   ptr_timescaleDesired    () {return std::bit_cast<float_t*> (base_game + 0x14ABCC0);} // +14abcc0, this also gets set somewhere, but overriding this applies to effective
+   __forceinline uint32_t*  ptr_frameIndex          () {return std::bit_cast<uint32_t*>(base_game + 0x14ABB94);} // +14abb94
+   __forceinline uint32_t*  ptr_isPlaying           () {return std::bit_cast<uint32_t*>(base_game + 0x14ABBA4);} // +14abba4, bool... i think, 1 in menu too
+   __forceinline float_t*   ptr_FPS                 () {return std::bit_cast<float_t*> (base_game + 0x14ABBB0);} // +14abbb0, float of FPS
+   __forceinline float_t*   ptr_60OverFPS           () {return std::bit_cast<float_t*> (base_game + 0x14ABCC8);} // +14abcc8, 60/FPS ratio
 
    // camera update function address from https://github.com/korenkonder/MMPlusMods/blob/194f5495a17f316b300acf0f97875033b18afd56/src/XSongPack/camera.cpp
-   uint8_t* ptr_CameraLookAtMode; //+0xcc2b5d8
+   __forceinline uint8_t* ptr_CameraLookAtMode      () {return std::bit_cast<uint8_t*> (base_game + 0xCC2B5D8);} // +cc2b5d8
+   __forceinline float_t* ptr_CameraPosX            () {return std::bit_cast<float_t*> (base_game + 0xCC2B590);} // +cc2b590
+   __forceinline float_t* ptr_CameraPosY            () {return std::bit_cast<float_t*> (base_game + 0xCC2B594);} // +cc2b594
+   __forceinline float_t* ptr_CameraPosZ            () {return std::bit_cast<float_t*> (base_game + 0xCC2B598);} // +cc2b598
+   __forceinline float_t* ptr_CameraTargetX         () {return std::bit_cast<float_t*> (base_game + 0xCC2B59C);} // +cc2b59c
+   __forceinline float_t* ptr_CameraTargetY         () {return std::bit_cast<float_t*> (base_game + 0xCC2B5A0);} // +cc2b5a0
+   __forceinline float_t* ptr_CameraTargetZ         () {return std::bit_cast<float_t*> (base_game + 0xCC2B5A4);} // +cc2b5a4
+   __forceinline float_t* ptr_CameraLookAtCustomUpX () {return std::bit_cast<float_t*> (base_game + 0xCC2B5DC);} // +cc2b5dc
+   __forceinline float_t* ptr_CameraLookAtCustomUpY () {return std::bit_cast<float_t*> (base_game + 0xCC2B5E0);} // +cc2b5e0
+   __forceinline float_t* ptr_CameraLookAtCustomUpZ () {return std::bit_cast<float_t*> (base_game + 0xCC2B5E4);} // +cc2b5e4
+   __forceinline float_t* ptr_CameraFovVertDegrees  () {return std::bit_cast<float_t*> (base_game + 0xCC2B5AC);} // +cc2b5ac
+   __forceinline float_t* ptr_CameraRollDegrees     () {return std::bit_cast<float_t*> (base_game + 0xCC2B5A8);} // +cc2b5a8
+   __forceinline float_t* ptr_CameraNear            () {return std::bit_cast<float_t*> (base_game + 0xCC2B5C0);} // +cc2b5c0
+   __forceinline float_t* ptr_CameraFar             () {return std::bit_cast<float_t*> (base_game + 0xCC2B770);} // +cc2b770
+   __forceinline float_t* ptr_AspectOffsetRight     () {return std::bit_cast<float_t*> (base_game + 0xCC2B5C8);} // +cc2b5c8 // TODO: its called frustrum
+   __forceinline float_t* ptr_AspectOffsetLeft      () {return std::bit_cast<float_t*> (base_game + 0xCC2B5CC);} // +cc2b5cc // TODO: its called frustrum
+   __forceinline float_t* ptr_AspectOffsetDown      () {return std::bit_cast<float_t*> (base_game + 0xCC2B5D0);} // +cc2b5d0 // TODO: its called frustrum
+   __forceinline float_t* ptr_AspectOffsetUp        () {return std::bit_cast<float_t*> (base_game + 0xCC2B5D4);} // +cc2b5d4 // TODO: its called frustrum
    
-   float_t* ptr_CameraPosX; //+cc2b590
-   float_t* ptr_CameraPosY; //+cc2b594
-   float_t* ptr_CameraPosZ; //+cc2b598
+   // TODO: DAT_1417594ed is npr (ehh, i cant tell if 100% sure)
    
-   float_t* ptr_CameraTargetX; //+cc2b59c
-   float_t* ptr_CameraTargetY; //+cc2b5a0
-   float_t* ptr_CameraTargetZ; //+cc2b5a4
+   // struct CameraData
+   // {
+   //    // +164 / +0xA4 g_transform[4][4]
+   //    // +100 / +0x64 view_project[4][4]
+   //    // +52 / +0x34 world[3][4]
+   // };
+   // const CameraData* ptr_CameraState = std::bit_cast<CameraData*>(base_game + 0x1575300); //+0x1575300 // TODO: where did i even get this from? korenkonder?
 
-   float_t* ptr_CameraLookAtCustomUpX; //+cc2b5dc
-   float_t* ptr_CameraLookAtCustomUpY; //+cc2b5e0
-   float_t* ptr_CameraLookAtCustomUpZ; //+cc2b5e4
-   
-   float_t* ptr_CameraFovVertDegrees; //+cc2b5ac
-   float_t* ptr_CameraRollDegrees; //+cc2b5a8
-   
-   float_t* ptr_CameraNear; //+cc2b5c0
-   float_t* ptr_CameraFar; //+cc2b770
+   // union kinda nutty
+   #define CONCAT_IMPL(x, y) x##y
+   #define CONCAT(x, y) CONCAT_IMPL(x, y)
+   #define FIELD(type, name, offset)           \
+      struct                                   \
+      {                                        \
+         char CONCAT(_pad_, __LINE__)[offset]; \
+         type name;                            \
+      }
 
-   float_t* ptr_AspectOffsetRight; //+cc2b5c8
-   float_t* ptr_AspectOffsetLeft; //+cc2b5cc
-   float_t* ptr_AspectOffsetDown; //+cc2b5d0
-   float_t* ptr_AspectOffsetUp; //+cc2b5d4
-
-   // TODO: DAT_1417594ed is npr
-   
-   struct CameraState
+   // From https://github.com/korenkonder/MMPlusMods/blob/master/src/MMPlusModsShared/render_manager.hpp
+   union RenderDataLite
    {
-      // +164 / +0xA4 g_transform[4][4]
-      // +100 / +0x64 view_project[4][4]
-      // +52 / +0x34 world[3][4]
+      FIELD(float,           lut_scale,         0x09FC); // supposed to be float_t field_9F8[2]; 0x09F8 but [0] never used!
    };
-   CameraState* ptr_CameraState = nullptr; //+0x1575300
+   union RenderLite
+   {
+      FIELD(int,             mlaa,              0x0010);
+      FIELD(int,             stage_index,       0x116C);
+      FIELD(int,             update_lut,        0x1188); // effectively bool
+      FIELD(int,             saturate_select,   0x16E8);
+      FIELD(float,           saturate_coeff[2], 0x16F4);
+      FIELD(int,             tone_map,          0x18C4);
+      FIELD(float,           gamma,             0x18D4);
+      FIELD(float,           gamma_rate,        0x18D8);
+      FIELD(int,             saturate_power,    0x18DC);
+      FIELD(RenderDataLite*, data,              0x1940);
+   };
+   union RenderManagerLite {
+      FIELD(RenderLite*, render, 0x30);
+   };
+   __forceinline RenderManagerLite* ptr_RenderManagerLite() {return std::bit_cast<RenderManagerLite*>(base_game + 0x17582D0);}
+   
+   // from SpecialK https://github.com/SpecialKO/SpecialK/blob/6fe51ee1eca4aee26a59e227ee5402ad3b55fcc0/src/plugins/unclassified.cpp#L1264
+   union SomeStructThatHasMenuFlag
+   {
+      FIELD(uint8_t, menuFlag, 0x780);
+   };
+   SomeStructThatHasMenuFlag** ptr_menuFlagStruct = reinterpret_cast<SomeStructThatHasMenuFlag**>(base_game + 0x11481E8);
+   
 
+#if INCLUDE_MMPLUSMODSSHARED
+   namespace KorenKonderRenderManager
+   {
+      // https://github.com/korenkonder/MMPlusMods/blob/master/src/MMPlusModsShared/render_manager.hpp
+      const rndr::RenderManager* ptr_RenderManager = std::bit_cast<rndr::RenderManager*>(base_game + 0x17582D0);
+
+      void ImGuiDraw()
+      {
+         if (ImGui::Button("MMPlusMods render_manager.hpp by korenkonder")) OpenURL("https://github.com/korenkonder/MMPlusMods/blob/master/src/MMPlusModsShared/render_manager.hpp");
+         
+         DrawColoredSubHeader("RenderManager");
+         
+         if (!ptr_RenderManager) return;
+         rndr::RenderManager& rm = *const_cast<rndr::RenderManager*>(ptr_RenderManager);
+
+         // draw bool array
+         auto DrawBoolArray = [](const char* label, bool* arr, size_t size)
+         {
+            ImGui::Text("%s[%zu]", label, size);
+            ImGui::NewLine();
+            for (size_t i = 0; i < size; i++)
+            {
+               ImGui::SameLine();
+               ImGui::PushID(static_cast<int>(i));
+               ImGui::Checkbox("", &arr[i]);
+               ImGui::PopID();
+            }
+         };
+
+         auto DrawFloatArray = [](const char* label, float* arr, size_t size)
+         {
+            ImGui::PushID(label);
+            ImGui::Text("%s[%zu]", label, size);
+            // ImGui::NewLine();
+            for (size_t i = 0; i < size; i++)
+            {
+               // ImGui::SameLine();
+               ImGui::PushID(static_cast<int>(i));
+               ImGui::InputFloat("", &arr[i]);
+               ImGui::PopID();
+            }
+            ImGui::PopID();
+         };
+
+         auto DrawIntArray = [](const char* label, int32_t* arr, size_t size)
+         {
+            ImGui::PushID(label);
+            ImGui::Text("%s[%zu]", label, size);
+            // ImGui::NewLine();
+            for (size_t i = 0; i < size; i++)
+            {
+               // ImGui::SameLine();
+               ImGui::PushID(static_cast<int>(i));
+               ImGui::InputInt("", &arr[i]);
+               ImGui::PopID();
+            }
+            ImGui::PopID();
+         };
+         
+         // bool pass_sw[17];
+         DrawBoolArray("pass_sw", rm.pass_sw, 17);
+         
+         // Shadow* shadow_ptr;
+         // ImGui::InputText("shadow_ptr", std::format("{:016X}", rm.shadow_ptr ? reinterpret_cast<uint64_t>(rm.shadow_ptr) : 0).c_str(), ImGuiInputTextFlags_ReadOnly);
+         
+         // bool reflect;
+         ImGui::Checkbox("reflect", &rm.reflect);
+         
+         // bool refract;
+         ImGui::Checkbox("refract", &rm.refract);
+
+         // int32_t reflect_blur_num;
+         ImGui::InputInt("reflect_blur_num", &rm.reflect_blur_num);
+         
+         // ImgfBoxSampl (int) reflect_blur_filter;
+         int reflect_blur_filter = static_cast<int>(rm.reflect_blur_filter);
+         if (ImGui::InputInt("reflect_blur_filter", &reflect_blur_filter)) rm.reflect_blur_filter = static_cast<ImgfBoxSampl>(reflect_blur_filter);
+
+         // Render* render;
+         // ImGui::InputText("render", std::format("{:016X}", rm.render ? reinterpret_cast<uint64_t>(rm.render) : 0).c_str(), ImGuiInputTextFlags_ReadOnly);
+
+         // bool sync_gpu;
+         ImGui::Checkbox("sync_gpu", &rm.sync_gpu);
+
+         // int64_t cpu_time[17];
+         // int64_t gpu_time[17];
+         // int64_t field_150[4][3];
+         // int64_t field_1B0;
+         // int64_t field_1B8[8][52];
+         // int32_t field_EB8;
+         ImGui::InputInt("field_EB8", &rm.field_EB8);
+         // int32_t field_EBC;
+         ImGui::InputInt("field_EBC", &rm.field_EBC);
+         // int64_t field_EC0[17];
+         // void* field_F48;
+         
+         // bool shadow;
+         ImGui::Checkbox("shadow", &rm.shadow);
+         
+         // bool opaque_z_sort;
+         ImGui::Checkbox("opaque_z_sort", &rm.opaque_z_sort);
+         // bool alpha_z_sort;
+         ImGui::Checkbox("alpha_z_sort", &rm.alpha_z_sort);
+         // bool glitter;
+         ImGui::Checkbox("glitter", &rm.glitter);
+         // bool draw_pass_3d[4];
+         DrawBoolArray("draw_pass_3d", rm.draw_pass_3d, 4);
+         // bool silhouette;
+         ImGui::Checkbox("silhouette", &rm.silhouette);
+         // bool silhouette_high;
+         ImGui::Checkbox("silhouette_high", &rm.silhouette_high);
+         // bool show_ref_map;
+         ImGui::Checkbox("show_ref_map", &rm.show_ref_map);
+         // stage_data_reflect_type reflect_type;
+         int reflect_type = static_cast<int>(rm.reflect_type);
+         if (ImGui::InputInt("reflect_type", &reflect_type)) rm.reflect_type = static_cast<stage_data_reflect_type>(reflect_type);
+         // bool clear;
+         ImGui::Checkbox("clear", &rm.clear);
+         // int32_t tex_index[12];
+         // RenderTexture render_textures[9];
+         // int32_t width;
+         ImGui::InputInt("width", &rm.width);
+         // int32_t height;
+         ImGui::InputInt("height", &rm.height);
+         // bool multisample;
+         ImGui::Checkbox("multisample", &rm.multisample);
+         // int8_t field_2E9;
+         int field_2E9 = static_cast<int>(rm.field_2E9);
+         if (ImGui::InputInt("field_2E9", &field_2E9)) rm.field_2E9 = static_cast<int8_t>(field_2E9);
+         // int32_t show_vector_flags;
+         ImGui::CheckboxFlags("show_vector_flags", &rm.show_vector_flags, 1);
+         // float_t show_vector_length;
+         ImGui::InputFloat("show_vector_length", &rm.show_vector_length);
+         // float_t show_vector_z_offset;
+         ImGui::InputFloat("show_vector_z_offset", &rm.show_vector_z_offset);
+         // int8_t stage_shadow;
+         int stage_shadow = static_cast<int>(rm.stage_shadow);
+         if (ImGui::InputInt("stage_shadow", &stage_shadow)) rm.stage_shadow = static_cast<int8_t>(stage_shadow);
+         // prj::list<draw_pre_process> pre_process; // lists of functions addresses
+         // texture* effect_texture;
+         // int32_t field_1210;
+         ImGui::InputInt("field_1210", &rm.field_1210);
+         ImGui::CheckboxFlags("field_1210 flags", &rm.field_1210, 1);
+         // int32_t npr_param;
+         int npr_param = rm.npr_param;
+         if (ImGui::InputInt("npr_param", &npr_param)) rm.npr_param = npr_param;
+         if (ImGui::CheckboxFlags("npr_param flags", &npr_param, 1)) rm.npr_param = npr_param;
+         // bool npr_mask;
+         ImGui::Checkbox("npr_mask", &rm.npr_mask);
+         // bool reflect_texture_mask;
+         ImGui::Checkbox("reflect_texture_mask", &rm.reflect_texture_mask);
+         // bool reflect_tone_curve;
+         ImGui::Checkbox("reflect_tone_curve", &rm.reflect_tone_curve);
+         // bool field_31F;
+         ImGui::Checkbox("field_31F", &rm.field_31F);
+         // bool stage_ambient;
+         ImGui::Checkbox("stage_ambient", &rm.stage_ambient);
+         // bool npr;
+         ImGui::Checkbox("npr", &rm.npr);
+         // cam_data cam[2];
+         // int32_t field_1588;
+         int field_1588 = rm.field_1588;
+         if (ImGui::InputInt("field_1588", &field_1588)) rm.field_1588 = field_1588;
+         if (ImGui::CheckboxFlags("field_1588 flags", &field_1588, 1)) rm.field_1588 = field_1588;
+         // float_t resolution_scale;
+         ImGui::InputFloat("resolution_scale", &rm.resolution_scale);
+         // int32_t field_1590;
+         int field_1590 = rm.field_1590;
+         if (ImGui::InputInt("field_1590", &field_1590)) rm.field_1590 = field_1590;
+         if (ImGui::CheckboxFlags("field_1590 flags", &field_1590, 1)) rm.field_1590 = field_1590;
+
+         DrawColoredSubHeader("Render");
+         rndr::Render& r = *rm.render; // +0x1758300
+         
+         // int32_t downsample_count; // 0x0000
+         ImGui::InputInt("downsample_count", &r.downsample_count);
+         // int32_t downsample_max_count; // 0x0004
+         ImGui::InputInt("downsample_max_count", &r.downsample_max_count);
+         // int32_t ssaa; // 0x0008
+         ImGui::InputInt("ssaa", &r.ssaa);
+         // int32_t taa; // 0x000C
+         ImGui::InputInt("taa", &r.taa);
+         // int32_t mlaa; // 0x0010
+         ImGui::InputInt("mlaa", &r.mlaa);
+         // int32_t fxaa; // 0x0014
+         ImGui::InputInt("fxaa", &r.fxaa);
+         // int32_t cam_blur; // 0x0018
+         ImGui::InputInt("cam_blur", &r.cam_blur);
+         // int32_t hd_res; // 0x001C
+         ImGui::InputInt("hd_res", &r.hd_res);
+         // int32_t base_downsample; // 0x0020
+         ImGui::InputInt("base_downsample", &r.base_downsample);
+         // int32_t ss_alpha_mask; // 0x0024
+         ImGui::InputInt("ss_alpha_mask", &r.ss_alpha_mask);
+         // RenderTexture rend_texture[5]; // 0x0028
+         // RenderTexture rend_texture_mm[5]; // 0x0168
+         // RenderTexture taa_buffer[4]; // 0x02A8
+         // texture* taa_tex[4]; // 0x03A8
+         // RenderTexture composite_back_texture; // 0x03C8
+         // texture* composite_back_tex; // 0x0408
+         // RenderTexture field_410; // 0x0410
+         // RenderTexture reduce_texture[5]; // 0x0450
+         // texture* reduce_tex[5]; // 0x0590
+         // RenderTexture reduce_texture_dup0[5]; // 0x05B8
+         // RenderTexture reduce_texture_dup1[5]; // 0x06F8
+         // texture* reduce_tex_dup0[5]; // 0x0838
+         // texture* reduce_tex_dup1[5]; // 0x0860
+         // RenderTexture downsample_texture; // 0x0888
+         // texture* downsample_tex; // 0x08C8
+         // RenderTexture reduce_texture_mm[5]; // 0x08D0
+         // RenderTexture reduce_texture_mm_dup0[5]; // 0x0A10
+         // RenderTexture reduce_texture_mm_dup1[5]; // 0x0B50
+         // texture* reduce_tex_mm[5]; // 0x0C90
+         // texture* reduce_tex_mm_dup0[5]; // 0x0CB8
+         // texture* reduce_tex_mm_dup1[5]; // 0x0CE0
+         // RenderTexture downsample_texture_mm; // 0x0D08
+         // texture* downsample_tex_mm; // 0x0D48
+         // texture* history_tex[2]; // 0x0D50
+         // RenderTexture dof_texture; // 0x0D60
+         // p_dx_texture render_buffer; // 0x0DA0
+         // RenderTexture contour_texture; // 0x0DA8
+         // RenderTexture rend_nonsss_texture; // 0x0DE8
+         // texture* rend_nonsss_tex; // 0x0E28
+         // RenderTexture field_E30; // 0x0E30
+         // RenderTexture field_E70; // 0x0E70
+         // RenderTexture field_EB0; // 0x0EB0
+         // RenderTexture mlaa_buffer; // 0x0EF0
+         // RenderTexture temp_buffer; // 0x0F30
+         // RenderTexture* sss_contour_texture; // 0x0F70
+         // RenderTexture field_F78; // 0x0F78
+         // int32_t texture_counter; // 0x0FB8
+         ImGui::InputInt("texture_counter", &r.texture_counter);
+         // int32_t lens_ghost_count; // 0x0FBC
+         ImGui::InputInt("lens_ghost_count", &r.lens_ghost_count);
+         // int32_t width; // 0x0FC0
+         ImGui::InputInt("width", &r.width);
+         // int32_t height; // 0x0FC4
+         ImGui::InputInt("height", &r.height);
+         // int32_t inner_width; // 0x0FC8
+         ImGui::InputInt("inner_width", &r.inner_width);
+         // int32_t inner_height; // 0x0FCC
+         ImGui::InputInt("inner_height", &r.inner_height);
+         // int32_t render_width[5]; // 0x0FD0
+         ImGui::InputInt("render_width[0]", &r.render_width[0]);
+         // int32_t render_height[5]; // 0x0FE4
+         ImGui::InputInt("render_height[0]", &r.render_height[0]);
+         // int32_t render_post_width[5]; // 0x0FF8
+         ImGui::InputInt("render_post_width[0]", &r.render_post_width[0]);
+         // int32_t render_post_height[5]; // 0x100C
+         ImGui::InputInt("render_post_height[0]", &r.render_post_height[0]);
+         // int32_t render_post_width_min[5]; // 0x1020
+         ImGui::InputInt("render_post_width_min[0]", &r.render_post_width_min[0]);
+         // int32_t render_post_height_min[5]; // 0x1034
+         ImGui::InputInt("render_post_height_min[0]", &r.render_post_height_min[0]);
+         // float_t render_post_width_scale; // 0x1048
+         ImGui::InputFloat("render_post_width_scale", &r.render_post_width_scale);
+         // float_t render_post_height_scale; // 0x104C
+         ImGui::InputFloat("render_post_height_scale", &r.render_post_height_scale);
+         // int32_t reduce_width[5]; // 0x1050
+         ImGui::InputInt("reduce_width[0]", &r.reduce_width[0]);
+         // int32_t reduce_height[5]; // 0x1064
+         ImGui::InputInt("reduce_height[0]", &r.reduce_height[0]);
+         // int32_t reduce_width_mm[5]; // 0x1078
+         ImGui::InputInt("reduce_width_mm[0]", &r.reduce_width_mm[0]);
+         // int32_t reduce_height_mm[5]; // 0x108C
+         ImGui::InputInt("reduce_height_mm[0]", &r.reduce_height_mm[0]);
+         // int32_t taa_texture_selector; // 0x10A0
+         ImGui::InputInt("taa_texture_selector", &r.taa_texture_selector);
+         // int32_t taa_texture; // 0x10A4
+         ImGui::InputInt("taa_texture", &r.taa_texture);
+         // float_t taa_blend; // 0x10A8
+         ImGui::InputFloat("taa_blend", &r.taa_blend);
+         // int32_t field_10AC; // 0x10AC
+         ImGui::InputInt("field_10AC", &r.field_10AC);
+         // int32_t field_10B0; // 0x10B0
+         ImGui::InputInt("field_10B0", &r.field_10B0);
+         // bool field_10B4; // 0x10B4
+         ImGui::Checkbox("field_10B4", &r.field_10B4);
+         // bool field_10B5; // 0x10B5
+         ImGui::Checkbox("field_10B5", &r.field_10B5);
+         // bool field_10B6; // 0x10B6
+         ImGui::Checkbox("field_10B6", &r.field_10B6);
+         // float_t field_10B8; // 0x10B8
+         ImGui::InputFloat("field_10B8", &r.field_10B8);
+         // vec3 view_point; // 0x10BC
+         ImGui::InputFloat3("view_point", &r.view_point.x);
+         // vec3 interest; // 0x10C8
+         ImGui::InputFloat3("interest", &r.interest.x);
+         // vec3 view_point_prev; // 0x10D4
+         ImGui::InputFloat3("view_point_prev", &r.view_point_prev.x);
+         // vec3 interest_prev; // 0x10E0
+         ImGui::InputFloat3("interest_prev", &r.interest_prev.x);
+         // mat4 cam_view_projection; // 0x10EC
+         ImGui::InputFloat4("cam_view_projection row0", &r.cam_view_projection.row0.x);
+         ImGui::InputFloat4("cam_view_projection row1", &r.cam_view_projection.row1.x);
+         ImGui::InputFloat4("cam_view_projection row2", &r.cam_view_projection.row2.x);
+         ImGui::InputFloat4("cam_view_projection row3", &r.cam_view_projection.row3.x);
+         // mat4 cam_view_projection_prev; // 0x112C
+         ImGui::InputFloat4("cam_view_projection_prev row0", &r.cam_view_projection_prev.row0.x);
+         ImGui::InputFloat4("cam_view_projection_prev row1", &r.cam_view_projection_prev.row1.x);
+         ImGui::InputFloat4("cam_view_projection_prev row2", &r.cam_view_projection_prev.row2.x);
+         ImGui::InputFloat4("cam_view_projection_prev row3", &r.cam_view_projection_prev.row3.x);
+         // int32_t stage_index; // 0x116C
+         ImGui::InputInt("stage_index", &r.stage_index);
+         // int32_t stage_index_prev; // 0x1170
+         ImGui::InputInt("stage_index_prev", &r.stage_index_prev);
+         // bool reset_exposure; // 0x1174
+         ImGui::Checkbox("reset_exposure", &r.reset_exposure);
+         // int32_t screen_x_offset; // 0x1178
+         ImGui::InputInt("screen_x_offset", &r.screen_x_offset);
+         // int32_t screen_y_offset; // 0x117C
+         ImGui::InputInt("screen_y_offset", &r.screen_y_offset);
+         // int32_t screen_width; // 0x1180
+         ImGui::InputInt("screen_width", &r.screen_width);
+         // int32_t screen_height; // 0x1184
+         ImGui::InputInt("screen_height", &r.screen_height);
+         // int32_t update_lut; // 0x1188
+         ImGui::InputInt("update_lut", &r.update_lut);
+         // int32_t saturate_lock; // 0x118C
+         ImGui::InputInt("saturate_lock", &r.saturate_lock);
+         // vec3 lens_flare_pos; // 0x1190
+         ImGui::InputFloat3("lens_flare_pos", &r.lens_flare_pos.x);
+         // float_t lens_shaft_scale; // 0x119C
+         ImGui::InputFloat("lens_shaft_scale", &r.lens_shaft_scale);
+         // float_t lens_shaft_inv_scale; // 0x11A0
+         ImGui::InputFloat("lens_shaft_inv_scale", &r.lens_shaft_inv_scale);
+         // float_t lens_flare_power; // 0x11A4
+         ImGui::InputFloat("lens_flare_power", &r.lens_flare_power);
+         // float_t field_11A8; // 0x11A8
+         ImGui::InputFloat("field_11A8", &r.field_11A8);
+         // float_t lens_flare_appear_power; // 0x11AC
+         ImGui::InputFloat("lens_flare_appear_power", &r.lens_flare_appear_power);
+         // texture* render_textures_data[16]; // 0x11B0
+         // RenderTexture render_textures[16]; // 0x1230
+         // texture* movie_textures_data[1]; // 0x1630
+         // RenderTexture movie_textures[1]; // 0x1638
+         // p_dx_texture* field_1678; // 0x1678
+         // p_dx_texture* field_1680; // 0x1680
+         // RenderTexture field_1688; // 0x1688
+         // bool composite_back; // 0x16C8
+         ImGui::Checkbox("composite_back", &r.composite_back);
+         // renderer::DOF3* dof; // 0x16D0
+         // texture* transparency_tex[1]; // 0x16D8
+         // renderer::Transparency* transparency; // 0x16E0
+         // int32_t saturate_select; // 0x16E8
+         ImGui::InputInt("saturate_select", &r.saturate_select);
+         // int32_t scene_fade_select; // 0x16EC
+         ImGui::InputInt("scene_fade_select", &r.scene_fade_select);
+         // int32_t tone_trans_select; // 0x16F0
+         ImGui::InputInt("tone_trans_select", &r.tone_trans_select);
+         // float_t saturate_coeff[2]; // 0x16F4
+         DrawFloatArray("saturate_coeff", r.saturate_coeff, 2);
+         // float_t scene_fade_color[6]; // 0x16FC
+         DrawFloatArray("scene_fade_color", r.scene_fade_color, 6);
+         // float_t scene_fade_alpha[2]; // 0x1714
+         DrawFloatArray("scene_fade_alpha", r.scene_fade_alpha, 2);
+         // int32_t scene_fade_blend_func[2]; // 0x171C
+         DrawIntArray("scene_fade_blend_func", r.scene_fade_blend_func, 2);
+         // float_t tone_trans_scale[6]; // 0x1724
+         DrawFloatArray("tone_trans_scale", r.tone_trans_scale, 6);
+         // float_t tone_trans_offset[6]; // 0x173C
+         DrawFloatArray("tone_trans_offset", r.tone_trans_offset, 6);
+         // float_t tone_trans_start[6]; // 0x1754
+         DrawFloatArray("tone_trans_start", r.tone_trans_start, 6);
+         // float_t tone_trans_end[6]; // 0x176C
+         DrawFloatArray("tone_trans_end", r.tone_trans_end, 6);
+         // int32_t field_1784; // 0x1784
+         ImGui::InputInt("field_1784", &r.field_1784);
+         // int64_t field_1788; // 0x1788
+         // int64_t field_1790; // 0x1790
+         // int64_t field_1798; // 0x1798
+         // int64_t field_17A0; // 0x17A0
+         // int64_t field_17A8; // 0x17A8
+         // int64_t field_17B0; // 0x17B0
+         // int64_t field_17B8; // 0x17B8
+         // int64_t field_17C0; // 0x17C0
+         // int64_t field_17C8; // 0x17C8
+         // int64_t field_17D0; // 0x17D0
+         // int64_t field_17D8; // 0x17D8
+         // int64_t field_17E0; // 0x17E0
+         // int64_t field_17E8; // 0x17E8
+         // int64_t field_17F0; // 0x17F0
+         // int64_t field_17F8; // 0x17F8
+         // int64_t field_1800; // 0x1800
+         // int64_t field_1808; // 0x1808
+         // int64_t field_1810; // 0x1810
+         // int64_t field_1818; // 0x1818
+         // int64_t field_1820; // 0x1820
+         // int64_t field_1828; // 0x1828
+         // int64_t field_1830; // 0x1830
+         // int64_t field_1838; // 0x1838
+         // int64_t field_1840; // 0x1840
+         // int64_t field_1848; // 0x1848
+         // int64_t field_1850; // 0x1850
+         // int64_t field_1858; // 0x1858
+         // int64_t field_1860; // 0x1860
+         // int64_t field_1868; // 0x1868
+         // int64_t field_1870; // 0x1870
+         // int64_t field_1878; // 0x1878
+         // int64_t field_1880; // 0x1880
+         // int64_t field_1888; // 0x1888
+         // int64_t field_1890; // 0x1890
+         // int64_t field_1898; // 0x1898
+         // int64_t field_18A0; // 0x18A0
+         // int64_t field_18A8; // 0x18A8
+         // int64_t field_18B0; // 0x18B0
+         // int64_t field_18B8; // 0x18B8
+         // int32_t field_18C0; // 0x18C0
+         ImGui::InputInt("field_18C0", &r.field_18C0);
+         // int32_t tone_map; // 0x18C4
+         ImGui::InputInt("tone_map", &r.tone_map);
+         // float_t exposure; // 0x18C8
+         ImGui::InputFloat("exposure", &r.exposure);
+         // float_t exposure_rate; // 0x18CC
+         ImGui::InputFloat("exposure_rate", &r.exposure_rate);
+         // int32_t auto_exposure; // 0x18D0
+         ImGui::InputInt("auto_exposure", &r.auto_exposure);
+         // float_t gamma; // 0x18D4
+         ImGui::InputFloat("gamma", &r.gamma);
+         // float_t gamma_rate; // 0x18D8
+         ImGui::InputFloat("gamma_rate", &r.gamma_rate);
+         // int32_t saturate_power; // 0x18DC
+         ImGui::InputInt("saturate_power", &r.saturate_power);
+         float saturate_power_float = static_cast<float>(r.saturate_power);
+         if (ImGui::InputFloat("saturate_power float", &saturate_power_float)) r.saturate_power = static_cast<int32_t>(saturate_power_float);
+         ImGui::InputInt("update_lut (convenience)", &r.update_lut);
+         // int32_t mag_filter; // 0x18E0
+         ImGui::InputInt("mag_filter", &r.mag_filter);
+         // float_t fade_alpha; // 0x18E4
+         ImGui::InputFloat("fade_alpha", &r.fade_alpha);
+         // int32_t fade; // 0x18E8
+         ImGui::InputInt("fade", &r.fade);
+         // float_t lens_flare; // 0x18EC
+         ImGui::InputFloat("lens_flare", &r.lens_flare);
+         // float_t lens_shaft; // 0x18F0
+         ImGui::InputFloat("lens_shaft", &r.lens_shaft);
+         // float_t lens_ghost; // 0x18F4
+         ImGui::InputFloat("lens_ghost", &r.lens_ghost);
+         // float_t field_18F8; // 0x18F8
+         ImGui::InputFloat("field_18F8", &r.field_18F8);
+         // vec3 radius; // 0x18FC
+         ImGui::InputFloat3("radius", &r.radius.x);
+         // vec3 intensity; // 0x1908
+         ImGui::InputFloat3("intensity", &r.intensity.x);
+         // float_t field_1914; // 0x1914
+         ImGui::InputFloat("field_1914", &r.field_1914);
+         // float_t field_1918; // 0x1918
+         ImGui::InputFloat("field_1918", &r.field_1918);
+         // float_t field_191C; // 0x191C
+         ImGui::InputFloat("field_191C", &r.field_191C);
+         // float_t field_1920; // 0x1920
+         ImGui::InputFloat("field_1920", &r.field_1920);
+         // float_t field_1924; // 0x1924
+         ImGui::InputFloat("field_1924", &r.field_1924);
+         // float_t field_1928; // 0x1928
+         ImGui::InputFloat("field_1928", &r.field_1928);
+         // float_t field_192C; // 0x192C
+         ImGui::InputFloat("field_192C", &r.field_192C);
+         // int32_t field_1930; // 0x1930
+         ImGui::InputInt("field_1930", &r.field_1930);
+         // float_t field_1934; // 0x1934
+         ImGui::InputFloat("field_1934", &r.field_1934);
+         // int32_t field_1938; // 0x1938
+         ImGui::InputInt("field_1938", &r.field_1938);
+         // int32_t update; // 0x193C
+         ImGui::InputInt("update", &r.update);
+         // rndr::Render::Data* render_ptr;
+         // rndr::Render::FrameTexture frame_texture[6];
+
+         DrawColoredSubHeader("Render Data");
+         rndr::Render::Data& rd = *r.render_ptr;
+
+         // p_dx_sampler_state sampler_states[6];
+         // p_dx_rasterizer_state rasterizer_state;
+         // p_dx_depth_stencil_state depth_stencil_states[3];
+         // p_dx_blend_state blend_states[4];
+         // p_dx_buffer buffers[8];
+         // p_dx_buffer field_B0[4][4];
+         // dx_vertex_pixel_shader shaders[54];
+         // p_dx_texture exposure_history;
+         // p_dx_texture exposure;
+         // p_dx_texture field_4A0;
+         // p_dx_texture field_4A8;
+         // p_dx_texture tonemap_lut_texture[2];
+         // int32_t field_4C0;
+         ImGui::InputInt("tonemap_lut_texture index (field_4C0)", &rd.field_4C0);
+         // p_dx_render_target render_targets[3];
+         // float_t image_quality;
+         ImGui::InputFloat("image_quality", &rd.image_quality);
+         // int32_t field_4E4;
+         ImGui::InputInt("field_4E4", &rd.field_4E4);
+         // int32_t flags;
+         ImGui::CheckboxFlags("flags", &rd.flags, 1);
+         // p_dx_query_occlusion lens_shaft_query[3];
+         // p_dx_query_occlusion lens_flare_query[3];
+         // int64_t lens_shaft_query_data[3];
+         // int64_t lens_flare_query_data[3];
+         // int32_t lens_flare_query_index;
+         ImGui::InputInt("lens_flare_query_index", &rd.lens_flare_query_index);
+         // vec3 sun_position;
+         ImGui::InputFloat3("sun_position", &rd.sun_position.x);
+         // vec3 field_560;
+         ImGui::InputFloat3("field_560", &rd.field_560.x);
+         // vec4 field_56C;
+         ImGui::InputFloat4("field_56C", &rd.field_56C.x);
+         // float_t field_57C;
+         ImGui::InputFloat("field_57C", &rd.field_57C);
+         // rndr::Render::ExposureCharaData exposure_chara_data[6];
+         // int32_t exposure_history_counter;
+         ImGui::InputInt("exposure_history_counter", &rd.exposure_history_counter);
+         // int32_t exposure_query_index;
+         ImGui::InputInt("exposure_query_index", &rd.exposure_query_index);
+         // bool field_9D8;
+         ImGui::Checkbox("field_9D8", &rd.field_9D8);
+         // p_dx_texture lens_texture[3];
+         // float_t field_9F8[2];
+         ImGui::InputFloat2("lut builder params (field_9F8)", rd.field_9F8);
+      }
+   }
+
+   namespace Tonemapper
+   {
+      void Tonemapper()
+      {
+         // was_lut_updated = false;
+         //          /* If update_lut */
+         // if (*(int *)&Render[1].update_lut != 0) {
+         
+         //                   /* get RenderData struct */
+         //   RenderData = *(astruct_1 **)&Render[1].RenderData;
+         
+         //                   /* lut param (field_9F8) [1]
+         //                      usually == 1 */
+         //   lut_param = RenderData->lut_param_1;
+         
+         //                   /* safety/clamp/parse */
+         //   something = 0.1;
+         //   if ((0.1 <= lut_param) && (something = lut_param, 1.0 <= lut_param)) {
+         //     something = 1.0;
+         //   }
+         
+         //                   /* saturate_coeff[2] 0x16F4 select with saturate_select 0x16E8 */
+         //   saturate_coeff = *(float *)(&Render[1].saturate_select + (longlong)*(int *)&Render[1].saturate_coeff * 4);
+         
+         //                   /* saturate_power */
+         //   saturate_power = *(int *)&Render[1].saturate_power;
+         
+         //                   /* gamma_rate 0x18d8 */
+         //                   /* gamma 0x18d4 */
+         //   gamma = *(float *)&Render[1].gamma;
+         
+         //   lut_param = 0.0;
+         
+         //                   /* something to half */
+         //   Math_32fTo16f(&uStack_8b8,0.0);
+         
+         //                   /* TODO: idk, prob passes lut_param to prev function */
+         //   Math_32fTo16f(&unknown_bytes_2,lut_param);
+         
+         //   i = 1;
+         
+         //   saturate_power = saturate_power * 4;
+         
+         //                   /* for (int i=0; i<512; i++) */
+         //   unknown_again = auStack_8b4;
+         //   do {
+         //     lut_param = (float)Math_expf(-((float)i * 0.03125));
+         //     lut_param = (float)Math_powf(1.0 - lut_param, gamma * something * unknown * 1.5);
+         //                   /* left vs right side of bell curve? */
+         //     iVar7 = 0;
+         //     if (7 < saturate_power) {
+         //       uVar4 = (saturate_power - 8U >> 3) + 1;
+         //       uVar5 = (ulonglong)uVar4;
+         //       iVar7 = uVar4 * 8;
+         //       do {
+         //         uVar5 = uVar5 - 1;
+         //       } while (uVar5 != 0);
+         //     }
+         //     if (iVar7 < saturate_power) {
+         //       uVar5 = (ulonglong)(uint)(saturate_power - iVar7);
+         //       do {
+         //         uVar5 = uVar5 - 1;
+         //       } while (uVar5 != 0);
+         //     }
+         //                   /* downsize for GPU.
+         //                      also calculate... TODO */
+         //     Math_32fTo16f(unknown_again,lut_param);
+         //     Math_32fTo16f(unknown_again + 1, ((lut_param * saturate_coeff) / ((float)i * 0.03125)) * extraout_XMM0_Da);
+         //                   /* i++ */
+         //     i = i + 1;
+         //     unknown_again = unknown_again + 2;
+         //   } while (i < 0x200);
+         //                   /* write to D3D11 resources prob */
+         //   thunk_FUN_152163360(&RenderData->field_0x4b0 +
+         //                       (ulonglong)(RenderData->field1216_0x4c0 - 1U & 1) * 8,0,0,&uStack_8b8);
+         //   was_lut_updated = true;
+         // }
+         //                   /* consume update_lut token */
+         // *(undefined8 *)&Render[1].update_lut = 0;
+         
+         rndr::RenderManager& rm = *const_cast<rndr::RenderManager*>(KorenKonderRenderManager::ptr_RenderManager);
+         rndr::Render& r = *rm.render;
+         rndr::Render::Data& rd = *r.render_ptr;
+         
+         // bool was_lut_updated = false;
+         // if (r.update_lut > 0)
+         // {
+         //    float lut_param_1 = rd.field_9F8[1];
+         //    
+         //    float lut_param_1_parsed = 0.1f;
+         //    if (lut_param_1 >= 0.1f)
+         //    {
+         //       lut_param_1_parsed = lut_param_1;
+         //       if (lut_param_1 >= 1.0f) 
+         //       {
+         //          lut_param_1_parsed = 1.0f;
+         //       }
+         //    }
+         //    
+         //    float saturate_coeff = r.saturate_coeff[r.saturate_select]; // usually 1 neutral
+         //    int saturate_power = r.saturate_power; // usually 1
+         //    float gamma = r.gamma;
+         //    
+         //    const float uStack_8b8 = 0;
+         //    float unknown = 0; // TODO: init value from stack?
+         //    float unknown_again = 0; // TODO: init value from stack?
+         //    
+         //    saturate_power *= 4; // fudge
+         //
+         //    for (int i = 0; i < 512; i++)
+         //    {
+         //       lut_param_1_parsed = std::expf(-(i * 0.03125f));
+         //       lut_param_1_parsed = std::powf(1.0f - lut_param_1_parsed, gamma * lut_param_1_parsed * unknown * 1.5f);
+         //       
+         //       uint iVar7 = 0;
+         //       if (7 < saturate_power)
+         //       {
+         //          uint uVar4 = saturate_power / 8u;
+         //          uint uVar5 = uVar4;
+         //          iVar7 = uVar4 * 8;
+         //          while (uVar5 != 0) uVar5--;
+         //       }
+         //       
+         //       if (iVar7 < saturate_power)
+         //       {
+         //          uint uVar5 = saturate_power - iVar7;
+         //          while (uVar5 != 0) uVar5--;
+         //       }
+         //
+         //       unknown_again = lut_param_1_parsed; 
+         //    }
+         //    
+         //    was_lut_updated = true;
+         // }
+         // r.update_lut = 0;
+      }
+   }
+#endif
+   
    // matches https://github.com/korenkonder/MMPlusMods/blob/194f5495a17f316b300acf0f97875033b18afd56/extern/src/Helpers.h#L37 so that antivirus dont go crazy
    bool HookDetour(PVOID* orig, PVOID detour, const char* name)
    {
+      ASSERT(orig != nullptr && detour != nullptr && name != nullptr);
+      
       // detour
-      reshade::log::message(reshade::log::level::info, std::format("MemoryHack::HookDetour(): {} at {:p} to {:p}", name, *orig, detour).c_str());
+      LogMessage(3, std::format("MemoryHack::HookDetour(): {} at {:p} to {:p}", name, *orig, detour).c_str());
       LONG error = DetourTransactionBegin();
       if (error != NO_ERROR) return false;
       error = DetourUpdateThread(GetCurrentThread());
@@ -395,67 +1131,78 @@ namespace MemoryHack
 
       return true;
    }
-
-   bool CheckMemoryPattern(uintptr_t address, const uint8_t* pattern, size_t pattern_size)
-   {
-      return std::memcmp(reinterpret_cast<const void*>(address), pattern, pattern_size) == 0;
-   }
    
    void OnDLLMainAttachEarly(HMODULE hModule)
    {
-      base_game = std::bit_cast<uintptr_t>(GetModuleHandleA(Installation::Paths::exe_name));
-      [[unlikely]] if (base_game == 0)
-      {
-         MessageBoxA(nullptr, "FATAL!\nFailed to get the base address of exe.", "Luma", MB_ICONERROR);
-         std::exit(EXIT_FAILURE);
-      }
 
-      ptr_puiGameLimit      = std::bit_cast<uint32_t*>   (base_game + 0x14ABBB8);
-      ptr_menuFlagPtr       = std::bit_cast<uintptr_t*>  (base_game + 0x11481E8); // to object
-      ptr_pvNameString      = std::bit_cast<char*>       (base_game + 0x12EF228); // can fail
-      ptr_pvID              = std::bit_cast<uint32_t*>   (base_game + 0x12B6350); // there are also like 5 other addresses
-      ptr_pvTimeSec         = std::bit_cast<float_t*>    (base_game + 0x12EF66C); // float
-      ptr_pvTimeTotalSec    = std::bit_cast<float_t*>    (base_game + 0x12EF668); // float
-
-      ptr_CameraLookAtMode      = std::bit_cast<uint8_t*>     (base_game + 0xCC2B5D8);
-      ptr_CameraPosX            = std::bit_cast<float_t*>     (base_game + 0xCC2B590);
-      ptr_CameraPosY            = std::bit_cast<float_t*>     (base_game + 0xCC2B594);
-      ptr_CameraPosZ            = std::bit_cast<float_t*>     (base_game + 0xCC2B598);
-      ptr_CameraTargetX         = std::bit_cast<float_t*>     (base_game + 0xCC2B59C);
-      ptr_CameraTargetY         = std::bit_cast<float_t*>     (base_game + 0xCC2B5A0);
-      ptr_CameraTargetZ         = std::bit_cast<float_t*>     (base_game + 0xCC2B5A4);
-      ptr_CameraLookAtCustomUpX = std::bit_cast<float_t*>     (base_game + 0xCC2B5DC);
-      ptr_CameraLookAtCustomUpY = std::bit_cast<float_t*>     (base_game + 0xCC2B5E0);
-      ptr_CameraLookAtCustomUpZ = std::bit_cast<float_t*>     (base_game + 0xCC2B5E4);
-      ptr_CameraRollDegrees     = std::bit_cast<float_t*>     (base_game + 0xCC2B5A8);
-      ptr_CameraNear            = std::bit_cast<float_t*>     (base_game + 0xCC2B5C0);
-      ptr_CameraFar             = std::bit_cast<float_t*>     (base_game + 0xCC2B770);
-      ptr_CameraFovVertDegrees  = std::bit_cast<float_t*>     (base_game + 0xCC2B5AC);
-      ptr_CameraRollDegrees     = std::bit_cast<float_t*>     (base_game + 0xCC2B5A8);
-      ptr_AspectOffsetRight     = std::bit_cast<float_t*>     (base_game + 0xCC2B5C8);
-      ptr_AspectOffsetLeft      = std::bit_cast<float_t*>     (base_game + 0xCC2B5CC);
-      ptr_AspectOffsetDown      = std::bit_cast<float_t*>     (base_game + 0xCC2B5D0);
-      ptr_AspectOffsetUp        = std::bit_cast<float_t*>     (base_game + 0xCC2B5D4);
-      ptr_CameraState           = std::bit_cast<CameraState*> (base_game + 0x1575300);
    }
    
-   //from obj @ ptr
    bool IsMenu()
    {
-      uintptr_t obj = *ptr_menuFlagPtr;
-      if (obj == 0) return false;
-      return (*std::bit_cast<uint8_t*>(obj + 0x780) & 0x1) != 0;
+      SomeStructThatHasMenuFlag* obj = *ptr_menuFlagStruct;
+      return obj ? obj->menuFlag : false;
    }
 
    bool IsPausedInPV()
    {
-      return IsMenu() && *ptr_pvTimeSec > 0.f;
+      return IsMenu() && *ptr_pvTimeSec() > 0.f;
    }
 
    bool IsMenuButNotPausedInPV()
    {
-      return IsMenu() && *ptr_pvTimeSec <= 0.f;
+      return IsMenu() && *ptr_pvTimeSec() <= 0.f;
    }
+
+   bool IsMenuAndNotUnpausedWhileInProgressPV()
+   {
+      bool is_menu = IsMenu();
+      bool is_inprogress = *ptr_pvTimeSec() > 0.f;
+      bool is_unfinished = *ptr_pvTimeTotalSec() > 0 && *ptr_pvTimeSec() < *ptr_pvTimeTotalSec();
+      return is_menu && (!is_inprogress || !is_unfinished);
+   }
+}
+
+namespace PVTracker
+{
+   uint pv;
+   
+   void OnPresent()
+   {
+      if (pv != *MemoryHack::ptr_pvID())
+      {
+         pv = *MemoryHack::ptr_pvID();
+         LogMessage(3, std::format("PVTracker: PV changed to {}", pv).c_str());
+      }
+   }
+}
+
+namespace TimerFromFPS
+{
+   struct TimerFromFPS
+   {
+      float remaining_sec = 0.f;
+      float sec_at_init = 0.f;
+
+      void StartSec(float sec)
+      {
+         remaining_sec = sec;
+         sec_at_init = sec;
+      }
+      
+      void StartMS(float ms)
+      {
+         StartSec(ms / 1000.f);
+      }
+      
+      void Update()
+      {
+         remaining_sec -= 1.f / *MemoryHack::ptr_FPS();
+         if (remaining_sec < 0.f) remaining_sec = 0.f;
+      }
+
+      bool IsCompleted() const { return remaining_sec <= 0.f; }
+      float GetRatioCompleted() const { return (sec_at_init - remaining_sec) / sec_at_init; }
+   };
 }
 
 namespace RenderTracker // partial
@@ -492,11 +1239,23 @@ namespace RenderTracker // partial
    
    // State (reset on present) //
    uint32_t ps_prev;
+   
+   int draw_index = -1; // counts OnDrawOrDispatch() as index
 
    uint64_t last_cleared_rtv_handle = 0;
 
    uint8_t count_main_color_clears = 0; // count of ClearRenderTargetView on main color
    uint8_t count_main_color_clears_draws_after = 0; // (exec first-most) count of OnDrawOrDispatch after last ClearRenderTargetView on main color
+
+   bool is_drawing_main_color_3d = false; // after SSS (resolved or skipped), then after bg sprites and whatnot.
+   // bool is_drawing_main_color_3d_transparency = false;
+   //
+   // enum MainColorState : uint8_t
+   // {
+   //    MainColorState_Unknown,
+   //    MainColorState_Cleared,
+   //    MainColorState_DrawnTo,
+   // };
 
    enum SSSState : uint8_t
    {
@@ -512,6 +1271,8 @@ namespace RenderTracker // partial
    bool IsSSSSkipped() { return sss_state == SSSState_Skipped; }
    bool IsSSSResolved() { return sss_state == SSSState_Resolved; }
    bool IsMainColorBeingOrHasBeenDrawnTo() { return IsSSSResolvedOrSkipped(); } // TODO: if needed, track exactly when it is used, since rn it's just after SSS. there could be DuplicateWorldReflections & BGSprites
+   bool IsMainColorBeingOrHasBeenDrawnToFor3D() { return is_drawing_main_color_3d; }
+   // bool IsMainColorBeingOrHasBeenDrawnToFor3DTransparency() { return ; }
    
    bool is_drawn_to_swapchain = false; // when shader draws
    bool is_drawn_to_autoexposure0 = false; // when shader draws
@@ -523,14 +1284,283 @@ namespace RenderTracker // partial
    void Reset_State()
    {
       ps_prev = 0;
+      draw_index = -1;
       count_main_color_clears = 0;
       count_main_color_clears_draws_after = 0;
+      is_drawing_main_color_3d = false;
       sss_state_imgui = sss_state;
       sss_state = SSSState_Unknown;
       is_drawn_to_swapchain = false;
       is_drawn_to_autoexposure0 = false;
       is_drawn_npr_contour_prev = is_drawn_npr_contour;
       is_drawn_npr_contour = false;
+   }
+
+   namespace Passes
+   {
+//       /*
+//          Capture Start 0 0 ---
+//          rndpass_finalize_frame 2-4    ---
+//          rndpass_pre_proc 6-11    ---
+//          rndpass_render_all_pass::Caller::execute_pre3d 15-2890 1-195 ---
+//             pass_shadow 17-756 1-54 ---
+//                texproj 18    --- (no litproj rendered for this capture)
+//                `anonymous-namespace'::Impl::apply_esm_filter 651-677 47-48 ---
+//                `anonymous-namespace'::Impl::apply_esm_min_filter 679-708 49-51 ---
+//                   minimize 680-693    ---
+//                   erosion 695-707    ---
+//                `anonymous-namespace'::Impl::apply_no_filter_sub 710-723    ---
+//                `anonymous-namespace'::Impl::apply_blur_filter_sub 725-738    ---
+//                `anonymous-namespace'::Impl::apply_no_filter_sub 740-754    ---
+//             pass_ss_sss 760-1693 55-118 ---
+//                reflect 761-1228 55-86 --- (XSongPack HQ scene re-rendering)
+//             pass_reflect 1697-2884 119-195 --- (XSongPack hijacked, has DoF)
+//             pass_clear 2888    ---
+//          rndpass_render_all_pass::Caller::execute_3d 2893-4177 195-281 ---
+//             pass_pre_sprite 2895    --- (no BG Sprites rendered)
+//             (sun denotes start of transparency)
+//          rndpass_render_all_pass::Caller::execute_2d 4181-4606 281-331 ---
+//             pass_post_process 4183-4506 281-314 ---
+//                renderer::DOF3::apply_f2 4184-4252 281-286 ---
+//                PostProcess::tone_map 4439-4460    ---
+//                   (Misaki bloom/blur/LUT could go here)
+//                PostProcess::mlaa 4462-4494 311-313 ---
+//             pass_sprite 4510-4579 315-328 ---
+//             pass_adjust_screen 4583-4602 329-330 ---
+//          rndpass_post_proc 4608-4609    ---
+//          Present()
+//        */
+//       std::map<uint64_t, std::string> pass_to_name_map = // base to string
+//       {
+//          {0x0ca2128,"EffectRipple::Impl::draw_ripple_particles"},
+//          {0x0ca38e8,"`anonymous-namespace\'::Impl::apply_no_filter_sub"},
+//          {0x0ca38b0,"`anonymous-namespace\'::Impl::apply_blur_filter_sub"},
+//          {0x0ca3958,"`anonymous-namespace\'::Impl::apply_esm_filter"},
+//          {0x0ca3920,"`anonymous-namespace\'::Impl::apply_esm_min_filter"},
+//          {0x0ca3880,"minimize (ESM)"},
+//          {0x0ca3878,"erosion (ESM)"},
+//          {0x0ca8e70,"renderer::DOF3::apply_f2"},
+//          {0x0ca8e18,"renderer::DOF3::render_tiles"},
+//          {0x0ca8e38,"renderer::DOF3::downsample"},
+//          {0x0ca8dd0,"renderer::DOF3::apply_main_filter"},
+//          {0x0ca8df8,"renderer::DOF3::upsample"},
+//          {0x0ca9830,"PostProcess::tone_map"}, 
+//          {0x0ca9848,"PostProcess::mlaa"},
+//          {0x0ca8e58,"renderer::DOF3::apply"},
+//          {0x0ca9810,"upsample"}, // idk, prob for Final, when render res < output
+//          {0x0ca9820,"taa_or_blur"}, // what... no way its PS4Blur
+//          {0x0cabcd0,"rndpass_pre_proc"},
+//          {0x0cabce8,"rndpass_post_proc"},
+//          {0x0cabc70,"rndpass_render_all_pass::Caller::execute_pre3d"},
+//          {0x0cabca0,"rndpass_render_all_pass::Caller::execute_3d"},
+//          {0x0cabe08,"rndpass_render_all_pass::Caller::execute_2d"},
+//          {0x0cabe38,"pass_shadow"},
+//          {0x0cabdf0,"texproj (pass_shadow subpass)"}, // litproj, SpotlightShadows
+//          {0x0cabdf8,"pass_ss_sss"},
+//          {0x0cabde0,"pass_reflect"},
+//          {0x0cabdc0,"pass_refract"}, // when is this used??
+//          {0x0cabd90,"pass_pre_process"},
+//          {0x0cabda8,"pass_clear"},
+//          {0x0cabd58,"pass_pre_sprite"},
+//          {0x0cabd68,"`anonymous-namespace\'::draw_npr_frame"},
+//          {0x0cabd28,"pass_show_vector"},
+//          {0x0cabd40,"pass_post_process"},
+//          {0x0cabd00,"pass_sprite"},
+//          {0x0cabd10,"pass_adjust_screen"},
+//          {0x0cabe48,"rndpass_finalize_frame"},
+//
+//          // TODO: "reflect" XSongPack https://github.com/korenkonder/MMPlusMods/blob/master/src/XSongPack/render_manager.cpp#L56
+//          // TODO: Misaki new shadow pass or whatever??
+//       };
+//       const char* GetPassName(uint32_t pass)
+//       {
+//          auto it = pass_to_name_map.find(pass);
+//          if (it != pass_to_name_map.end()) return it->second.c_str();
+//          return "Unknown";
+//       }
+//
+//       struct PassStack
+//       {
+//          #define PASS_STACK_SIZE 8
+//          uint32_t data[PASS_STACK_SIZE] = {};
+//          uint32_t i = 0;
+//
+//          bool Push(uint32_t pass)
+//          {
+//             if (i >= PASS_STACK_SIZE) return false;
+//             data[i] = pass;
+//             i++;
+//             return true;
+//          }
+//
+//          bool Pop()
+//          {
+//             if (i == 0) return false;
+//             i--;
+//             return true;
+//          }
+//          void Clear() { i = 0; }
+//
+//          bool Empty() const { return i == 0; }
+//          uint8_t Count() const { return i; }
+//          
+//          uint32_t Top() const { return i > 0 ? data[i - 1] : 0; }
+//       };
+//       PassStack passes = {};
+//
+// #if DEVELOPMENT
+//       bool is_stack_history_token = false;
+//       bool is_avoid_end = false;
+//       struct StackHistoryItem
+//       {
+//          uint32_t pass;
+//          uint32_t draw_index;
+//          bool IsPush() const { return pass > 0; }
+//       };
+//       struct PassHistory
+//       {
+//          #define PASS_HISTORY_SIZE 64
+//          StackHistoryItem data[PASS_HISTORY_SIZE] = {};
+//          
+//          uint8_t i = 0;
+//          uint8_t last_i = 0;
+//          
+//          void Add(uint32_t pass)
+//          {
+//             if (!is_stack_history_token) return;
+//
+//             if (i >= PASS_HISTORY_SIZE) return;
+//             data[i] = {pass, static_cast<uint32_t>(GetCurrentThreadId())};
+//             i++;
+//          }
+//
+//          void AddEnd()
+//          {
+//             if (is_avoid_end) return;
+//             Add(0);
+//          }
+//          
+//          void Clear()
+//          {
+//             if (!is_stack_history_token) return;
+//             // is_stack_history_token = false;
+//             
+//             last_i = i;
+//             i = 0;
+//          }
+//
+//          const StackHistoryItem& Get(uint8_t index) const
+//          {
+//             return data[index];
+//          }
+//       };
+//       PassHistory passes_history = {};
+// #endif
+//       
+//       // +0x02c0480
+//       // void Renderer_BindPass(longlong *param_1, longlong pass_name)
+//       using BindPassFunction = void(__fastcall*)(uint64_t* idk, uint64_t pass_handle);
+//       BindPassFunction OriginalBindPass;
+//       void __fastcall BindPass(uint64_t* idk, uint64_t pass_name)
+//       {
+//          // offset is key
+//          uint32_t pass = static_cast<uint32_t>(pass_name - MemoryHack::base_game);
+//          
+//          // history
+// #if DEVELOPMENT
+//          passes_history.Add(pass);
+// #endif
+//          
+//          // // foreign?
+//          // [[unlikely]] if (!pass_to_name_map.contains(pass_name))
+//          // {
+//          //    auto pass_name_str = std::bit_cast<const char*>(pass_name);
+//          //    ASSERT(pass_name_str != nullptr);
+//          //    LogMessage(2, std::format("RenderTracker::PassTracker: BindPass() unknown pass {:x} \"{}\"", pass_name, pass_name_str).c_str());
+//          //    pass_to_name_map.insert({pass_name, pass_name_str});
+//          // }
+//          
+//          // push
+//          passes.Push(pass);
+//          
+//          OriginalBindPass(idk, pass_name);
+//       }
+//
+//       // +0x02c0590
+//       // void Renderer_EndPass(undefined8 *param_1)
+//       using EndPassFunction = void(__fastcall*)(uint64_t* idk); // TODO: idk is prob device or main rendering struct with device
+//       EndPassFunction OriginalEndPass;
+//       void __fastcall EndPass(uint64_t* idk)
+//       {
+//          // history
+// #if DEVELOPMENT
+//          passes_history.AddEnd();
+// #endif
+//           
+//          // pop
+//          // ASSERT(!passes.Empty());
+//          passes.Pop();
+//          
+//          OriginalEndPass(idk);
+//       }
+
+      void OnDLLMainAttachEarly()
+      {
+
+      }
+
+      void OnDLLMainAttachLate()
+      {
+         // // hook BindPass // TODO: hook/wrap D3D11
+         // OriginalBindPass = reinterpret_cast<BindPassFunction>(MemoryHack::base_game + 0x02c0480);
+         // if (!MemoryHack::HookDetour(reinterpret_cast<PVOID*>(&OriginalBindPass), reinterpret_cast<PVOID>(&BindPass), "BindPass")) // puts JMP at start of function
+         // {
+         //    MessageBoxA(nullptr, "FATAL! Failed to hook BindPass.", "Luma", MB_ICONERROR);
+         //    std::exit(EXIT_FAILURE);
+         // }
+         //
+         // // hook EndPass
+         // OriginalEndPass = reinterpret_cast<EndPassFunction>(MemoryHack::base_game + 0x02c0590);
+         // if (!MemoryHack::HookDetour(reinterpret_cast<PVOID*>(&OriginalEndPass), reinterpret_cast<PVOID>(&EndPass), "EndPass"))
+         // {
+         //    MessageBoxA(nullptr, "FATAL! Failed to hook EndPass.", "Luma", MB_ICONERROR);
+         //    std::exit(EXIT_FAILURE);
+         // }
+      }
+      
+      void OnPresent()
+      {
+// #if DEVELOPMENT
+//          passes_history.Clear();
+//          // ASSERT_MSGF(passes.Count() <= 1, "RenderTracker::PassTracker: passes stack not empty on present! (size %d) (%X) (%s)", passes.i, passes.Top(), GetPassName(passes.Top()));
+// #endif
+//          passes.Clear();
+      }
+
+#if DEVELOPMENT
+      void ImGuiHistory()
+      {
+         // ImGui::Checkbox("Capture", &is_stack_history_token);
+         // ImGui::Checkbox("Avoid End", &is_avoid_end);
+         //
+         // int depth = -1;
+         // for (int i = 0; i < passes_history.last_i; i++)
+         // {
+         //    auto h = passes_history.Get(i);
+         //    
+         //    if (h.IsPush())
+         //    {
+         //       if (!is_avoid_end) depth++;
+         //       for (int j = 0; j < depth; j++) {ImGui::Text("  "); ImGui::SameLine();}
+         //       ImGui::BulletText("%s (%d)", GetPassName(h.pass), h.draw_index);
+         //    }
+         //    else
+         //    {
+         //       if (!is_avoid_end) depth--;
+         //    }
+         // }
+      }
+#endif
    }
 }
 
@@ -787,21 +1817,21 @@ namespace ShaderHashesLists
       [[unlikely]] if (vs != 0 && !forced_shader_names.contains(vs))
       {
          ASSERT_MSG(false, "ShaderValidation: Foreign VS detected!");
-         reshade::log::message(reshade::log::level::error, std::format("ShaderValidation: Foreign VS detected! Hash: 0x{:08X}", vs).c_str());
+         LogMessage(1, std::format("ShaderValidation: Foreign VS detected! Hash: 0x{:08X}", vs).c_str());
          forced_shader_names.emplace(vs, "Unknown VS");
       }
 
       [[unlikely]] if (ps != 0 && !forced_shader_names.contains(ps))
       {
          ASSERT_MSG(false, "ShaderValidation: Foreign PS detected!");
-         reshade::log::message(reshade::log::level::error, std::format("ShaderValidation: Foreign PS detected! Hash: 0x{:08X}", ps).c_str());
+         LogMessage(1, std::format("ShaderValidation: Foreign PS detected! Hash: 0x{:08X}", ps).c_str());
          forced_shader_names.emplace(ps, "Unknown PS");
       }
 
       [[unlikely]] if (cs != 0)
       {
          ASSERT_MSG(false, "ShaderValidation: Foreign CS detected!");
-         reshade::log::message(reshade::log::level::error, std::format("ShaderValidation: Foreign CS detected! Hash: 0x{:08X}", cs).c_str());
+         LogMessage(1, std::format("ShaderValidation: Foreign CS detected! Hash: 0x{:08X}", cs).c_str());
          forced_shader_names.emplace(cs, "Unknown CS");
       }
 #endif
@@ -816,8 +1846,6 @@ namespace ShaderDefineInfo
    constexpr uint32_t CUSTOM_CLAMP_PEAK                 = char_ptr_crc32("CUSTOM_CLAMP_PEAK");
    constexpr uint32_t CUSTOM_HDTVREC709_1               = char_ptr_crc32("CUSTOM_HDTVREC709_1");
    constexpr uint32_t CUSTOM_FAKEBT2020                 = char_ptr_crc32("CUSTOM_FAKEBT2020");
-   constexpr uint32_t CUSTOM_LUT_BLOWOUT_GAUSSIAN       = char_ptr_crc32("CUSTOM_LUT_BLOWOUT_GAUSSIAN");
-   constexpr uint32_t CUSTOM_LUT_BLOWOUT_GAUSSIAN_STOPS = char_ptr_crc32("CUSTOM_LUT_BLOWOUT_GAUSSIAN_STOPS");
    constexpr uint32_t CUSTOM_PCC_QUALITY                = char_ptr_crc32("CUSTOM_PCC_QUALITY");
    constexpr uint32_t CUSTOM_COLORGRADE                 = char_ptr_crc32("CUSTOM_COLORGRADE");
    constexpr uint32_t CUSTOM_COLORGRADE_SATORDER        = char_ptr_crc32("CUSTOM_COLORGRADE_SATORDER");
@@ -871,8 +1899,6 @@ namespace ShaderDefineInfo
          {"CUSTOM_CLAMP_PEAK", '1', true, false, "Clamp the absolute final color.\n0 - Unclamped (up to display).\n1 - Per channel clamp (blows out).\n2 - Scale down by max channel (sat preserving).\n3 - Per channel rolloff slightly above peak (blows out).", 3},
          {"CUSTOM_GAMMA_CORRECTION_MODE", '0', true, false, "0 - Per-Channel.\n1 - Perceptual.", 1},
          {"CUSTOM_FAKEBT2020", '0', true, false, "Encode BT2020 before gamma decode to push colors out to wcg.", 1},
-         {"CUSTOM_LUT_BLOWOUT_GAUSSIAN", '1', true, false, "Enable YCbCr LUT biased gaussian blur to stop steep chrominance drop offs in the curve.", 1},
-         {"CUSTOM_LUT_BLOWOUT_GAUSSIAN_STOPS", '1', true, false, "Enable YCbCr LUT biased gaussian blur responds to HDR stops.", 1},
          {"CUSTOM_PCC_QUALITY", '0', true, false, "Quality of Per-CHannel Blowout blending.", 1},
          {"CUSTOM_COLORGRADE", '0', true, false, "Enable HDR luminance color grading.", 2},
          {"CUSTOM_COLORGRADE_SATORDER", '0', true, false, "Enable HDR global saturation slider.\n0 - Off\n1 - BT709 Before UI\n2 - BT2020 After UI", 2},
@@ -1032,80 +2058,6 @@ namespace ShaderDefineInfo
       return def;
    }
 }
-   
-namespace AutoExposureFix
-{
-   int fps_limit = 60;
-   constexpr auto reshadesave = "AutoExposureFix";
-   bool IsEnabled() { return fps_limit > 0; }
-
-   int viewport_curr_index = 0;
-   TimerTimestamp::TimerTimestamp timer = TimerTimestamp::Default();
-
-   bool UpdateAndGetIsLimitAllowed()
-   {
-      // update loop
-      timer.Update();
-
-      // allow
-      if (timer.IsCompleted())
-      {
-         timer.Start(FPSToMilliseconds(fps_limit));
-         return true;
-      }
-
-      // disallow
-      return false;
-   }
-
-   DrawOrDispatchOverrideType OnDrawOrDispatchOverride(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data, uint32_t ps)
-   {
-      ASSERT_MSG(!(ps == ShaderHashesLists::AutoExposure0 && RenderTracker::is_drawn_to_autoexposure0), "AutoExposureFix: Already drawn!");
-      
-      // gatekeep: N/A
-      if (!IsEnabled() || ps != ShaderHashesLists::AutoExposure0 || RenderTracker::is_drawn_to_autoexposure0 || TonemapInfo::GetIsDrawnTonemapOrFinal(cb_luma_global_settings.GameSettings.TonemapInfo))
-         return DrawOrDispatchOverrideType::None;
-
-      // gatekeep: Render While Paused
-      if (MemoryHack::IsPausedInPV()) return DrawOrDispatchOverrideType::Skip;
-
-      // progress
-      RenderTracker::is_drawn_to_autoexposure0 = true;
-
-      // detect if writing to all 32x1 (clears history) or just 1x1 (preserves history)
-      D3D11_VIEWPORT vp{};
-      UINT num_vp = 1;
-      native_device_context->RSGetViewports(&num_vp, &vp);
-      ASSERT_MSG(num_vp == 1, "AutoExposureFix: Unexpected number of viewports!");
-      ASSERT_MSG(vp.Width == 1 || vp.Width == 32, "AutoExposureFix: Unexpected viewport width!");
-      bool is_clear_mode = vp.Width > 1.f;
-
-      // allow: clear mode
-      if (is_clear_mode) return DrawOrDispatchOverrideType::None;
-      
-      // allow: redirect index to ours
-      if (UpdateAndGetIsLimitAllowed())
-      {
-         vp.TopLeftX = static_cast<float>(viewport_curr_index);
-         native_device_context->RSSetViewports(1, &vp);
-         viewport_curr_index = (viewport_curr_index + 1) % 32;
-         return DrawOrDispatchOverrideType::None;
-      }
-
-      // disallow: not clear or allowed
-      return DrawOrDispatchOverrideType::Skip;
-   }
-
-   void OnUserSettingsChange()
-   {
-      timer = {};
-   }
-
-   void OnLoad(reshade::api::effect_runtime* runtime)
-   {
-      reshade::get_config_value(runtime, NAME, reshadesave, fps_limit);
-   }
-}
 
 namespace CachedCB
 {
@@ -1191,7 +2143,7 @@ namespace CachedCB
          cb_luma_global_settings.GameSettings.IntermediateScalingCached = CalcIntScaling(cb_luma_global_settings.ScenePaperWhite, cb_luma_global_settings.UIPaperWhite, is_rec709);
 
          // log
-         // if (DEVELOPMENT) reshade::log::message(reshade::log::level::info, std::format("CachedCB: Peak: {}, Paper: {}, UI Paper: {}, WhiteClip: {}, Rec709: {}",
+         // if (DEVELOPMENT) LogMessage(3, std::format("CachedCB: Peak: {}, Paper: {}, UI Paper: {}, WhiteClip: {}, Rec709: {}",
          //    cb_luma_global_settings.GameSettings.TonemapperPeakCached,
          //    cb_luma_global_settings.GameSettings.TonemapperMaxExpectedCached,
          //    cb_luma_global_settings.GameSettings.IntermediateScalingCached,
@@ -1225,16 +2177,16 @@ namespace Camera
       {
          constexpr float2 smaat2x_offsets[2] = { {0.25f, 0.25f}, {-0.25f, -0.25f} };
          constexpr float2 halton64_offsets[64] = {
-            {SR::HaltonSequence(0 , 2), SR::HaltonSequence(0 , 3) },
-            {SR::HaltonSequence(1 , 2), SR::HaltonSequence(1 , 3) },
-            {SR::HaltonSequence(2 , 2), SR::HaltonSequence(2 , 3) },
-            {SR::HaltonSequence(3 , 2), SR::HaltonSequence(3 , 3) },
-            {SR::HaltonSequence(4 , 2), SR::HaltonSequence(4 , 3) },
-            {SR::HaltonSequence(5 , 2), SR::HaltonSequence(5 , 3) },
-            {SR::HaltonSequence(6 , 2), SR::HaltonSequence(6 , 3) },
-            {SR::HaltonSequence(7 , 2), SR::HaltonSequence(7 , 3) },
-            {SR::HaltonSequence(8 , 2), SR::HaltonSequence(8 , 3) },
-            {SR::HaltonSequence(9 , 2), SR::HaltonSequence(9 , 3) },
+            {SR::HaltonSequence( 0, 2), SR::HaltonSequence( 0, 3) },
+            {SR::HaltonSequence( 1, 2), SR::HaltonSequence( 1, 3) },
+            {SR::HaltonSequence( 2, 2), SR::HaltonSequence( 2, 3) },
+            {SR::HaltonSequence( 3, 2), SR::HaltonSequence( 3, 3) },
+            {SR::HaltonSequence( 4, 2), SR::HaltonSequence( 4, 3) },
+            {SR::HaltonSequence( 5, 2), SR::HaltonSequence( 5, 3) },
+            {SR::HaltonSequence( 6, 2), SR::HaltonSequence( 6, 3) },
+            {SR::HaltonSequence( 7, 2), SR::HaltonSequence( 7, 3) },
+            {SR::HaltonSequence( 8, 2), SR::HaltonSequence( 8, 3) },
+            {SR::HaltonSequence( 9, 2), SR::HaltonSequence( 9, 3) },
             {SR::HaltonSequence(10, 2), SR::HaltonSequence(10, 3)},
             {SR::HaltonSequence(11, 2), SR::HaltonSequence(11, 3)},
             {SR::HaltonSequence(12, 2), SR::HaltonSequence(12, 3)},
@@ -1313,22 +2265,41 @@ namespace Camera
          curr_ndc.y = curr_raw.y * (2.f/ RenderTracker::res_main_color_size.y);
       }
 
-      void CalculateSetApply(float* mat)
+      __forceinline bool ShouldSkip()
+      {
+         return mode == Off || (only_while_paused && !MemoryHack::IsPausedInPV()) || (DEVELOPMENT && !IsModEnabled());
+      }
+
+      // void CalculateSetApply(float* mat)
+      // {
+      //    // case: reset
+      //    if (ShouldSkip())
+      //    {
+      //       curr_ndc = {};
+      //       curr_raw = {};
+      //       return;
+      //    }
+      //
+      //    // case: apply
+      //    CalculateSet();
+      //    for (int i = 0; i < 4; i++)
+      //    {
+      //       mat[i]     += curr_ndc.x * mat[12 + i];
+      //       mat[4 + i] += curr_ndc.y * mat[12 + i];
+      //    }
+      // }
+
+      void CalculateSetJitterForParse()
       {
          // case: reset
-         if (mode == Off || (only_while_paused && !MemoryHack::IsPausedInPV()) || (DEVELOPMENT && !IsModEnabled())) // TODO: false pos in character select
+         if (ShouldSkip())
          {
             curr_ndc = {};
             curr_raw = {};
-            return;
          }
-
-         // case: apply
-         CalculateSet();
-         for (int i = 0; i < 4; i++)
+         else
          {
-            mat[i]     += curr_ndc.x * mat[12 + i];
-            mat[4 + i] += curr_ndc.y * mat[12 + i];
+            CalculateSet();
          }
       }
    }
@@ -1336,11 +2307,11 @@ namespace Camera
    namespace Matrix
    {
       // aka Math::Matrix44F
-      float4x4 mat_transform;
+      float4x4 mat_transform; // g_transform
       // float4x4 mat_view;
       // float4x4 mat_proj;
-      float4x4 mat_viewproj;
-      float4x4 mat_world; // TODO: 4x3
+      float4x4 mat_viewproj; // TODO: named correctly?
+      float4x4 mat_world; // TODO: named correctly? // TODO: 3x4
 
       void Copy4x4(float* mat_out, float* mat_in)
       {
@@ -1350,6 +2321,56 @@ namespace Camera
       {
          std::memcpy(mat_out, mat_in, sizeof(float) * 12);
       }
+   }
+
+   namespace Shot
+   {
+      uint curr = 0;
+      bool is_new_shot = false; // used to reset temporal effects, i.e. TAA
+   }
+
+   using ParseTAAJitterFunction = void (__fastcall *)(uintptr_t, float*, float);
+   ParseTAAJitterFunction OriginalParseTAAJitter = nullptr;
+   void ParseTAAJitter(uintptr_t camera_state_ptr, float* out_jitter_ndc, float scale)
+   {
+      //    float fVar1;
+      //
+      //    if (*(int *)(param_1 + 0xc) != 0) {
+      //       fVar1 = 0.25;
+      //       if (*(int *)(param_1 + 0x10a0) == 1) {
+      //          fVar1 = -0.25;
+      //       }
+      //       fVar1 = fVar1 * param_3 * -2.0;
+      //       *param_2 = fVar1 / (float)*(int *)(param_1 + 0xfd0);
+      //       param_2[1] = fVar1 / (float)*(int *)(param_1 + 0xfe4);
+      //       return;
+      //    }
+      //    *param_2 = 0.0;
+      //    param_2[1] = 0.0;
+      //    return;
+      
+      // bool is_taa_enabled = *(int*)(camera_state_ptr + 0xc) != 0;
+      //
+      // if (is_taa_enabled)
+      // {
+      //    int taa_texture_selector = *(int*)(camera_state_ptr + 0x10a0);
+      //    float jitter_scale = taa_texture_selector == 0 ? 0.25f : -0.25f;
+      //
+      //    jitter_scale *= scale * -2.f;
+      //    int render_width = *(int*)(camera_state_ptr + 0xfd0);
+      //    int render_height = *(int*)(camera_state_ptr + 0xfe4);
+      //    out_jitter_ndc[0] = jitter_scale / render_width;
+      //    out_jitter_ndc[1] = jitter_scale / render_height;
+      // }
+      // else
+      // {
+      //    out_jitter_ndc[0] = 0.f;
+      //    out_jitter_ndc[1] = 0.f;
+      // }
+
+      // Jitter::CalculateSetJitterForParse(); // TODO: del! cant because stack state is too volatile
+      out_jitter_ndc[0] = Jitter::curr_ndc.x;
+      out_jitter_ndc[1] = Jitter::curr_ndc.y;
    }
    
    // 1402fac21, e8 8a 23 1d 00
@@ -1361,56 +2382,76 @@ namespace Camera
    {
       // orig function
       OriginalConstructGTransform(camera_state_ptr);
-      
-      float* g_transform = std::bit_cast<float*>(camera_state_ptr + 0xa4);
-      float* view_proj = std::bit_cast<float*>(camera_state_ptr + 0x64);
-      float* world = std::bit_cast<float*>(camera_state_ptr + 0x34);
-      // Matrix::Mul4x4To3x4(g_transform, view_proj, world); // this matrix gets used by moving objects later too
 
-      // apply jitter
-      Jitter::CalculateSetApply(g_transform);
-      
-      // copy // TODO: make DEVELOPMENT only?
-      Matrix::Copy4x4(&Matrix::mat_transform.m00, g_transform);
-      Matrix::Copy4x4(&Matrix::mat_viewproj.m00, view_proj);
-      Matrix::Copy4x3(&Matrix::mat_world.m00, world);
-
-      // TODO: del, this is too late as they were temp variables
-      // float* mat_proj1 = std::bit_cast<float*>(MemoryHack::base_game + 0xcc2b66c);
-      // MatrixCopy4x4(&mat_proj.m00, mat_proj1);
+      // TODO: del old
+      // float* g_transform = std::bit_cast<float*>(camera_state_ptr + 0xa4);
+      // float* view_proj = std::bit_cast<float*>(camera_state_ptr + 0x64);
+      // float* world = std::bit_cast<float*>(camera_state_ptr + 0x34);
+      // // Matrix::Mul4x4To3x4(g_transform, view_proj, world); // this matrix gets used by moving objects later too
       //
-      // float* mat_view1 = std::bit_cast<float*>(MemoryHack::base_game + 0xcc2b5e9);
-      // MatrixCopy4x4(&mat_view.m00, mat_view1);
+      // // apply jitter
+      // Jitter::CalculateSetApply(g_transform);
+      //
+      // // copy // TODO: make DEVELOPMENT only?
+      // // Matrix::Copy4x4(&Matrix::mat_transform.m00, g_transform);
+      // // Matrix::Copy4x4(&Matrix::mat_viewproj.m00, view_proj);
+      // // Matrix::Copy4x3(&Matrix::mat_world.m00, world);
+      //
+      // // TODO: del, this is too late (as they were temp variables?)
+      // // float* mat_proj1 = std::bit_cast<float*>(MemoryHack::base_game + 0xcc2b66c);
+      // // MatrixCopy4x4(&mat_proj.m00, mat_proj1);
+      // //
+      // // float* mat_view1 = std::bit_cast<float*>(MemoryHack::base_game + 0xcc2b5e9);
+      // // MatrixCopy4x4(&mat_view.m00, mat_view1);
+
+      // TODO: save copy if g_transform for prev
    }
 
    void OnDLLMainLate(HMODULE hModule, DWORD ul_reason_for_call)
    {
       // gatekeep: attach only
       if (ul_reason_for_call != DLL_PROCESS_ATTACH) return;
-      
-      constexpr uintptr_t offset_call = 0x02FAC21;
-      constexpr uintptr_t offset_target = 0x04CCFB0;
-      constexpr std::array<uint8_t, 5> pattern = { 0xE8, 0x8A, 0x23, 0x1D, 0x00 };
-      
-      // verify CALL
-      if (!MemoryHack::CheckMemoryPattern(MemoryHack::base_game + offset_call, pattern.data(), pattern.size()))
+
+      // // ConstructGTransform
+      // OriginalConstructGTransform = reinterpret_cast<CameraFunction>(MemoryHack::base_game + 0x04CCFB0);
+      // if (!MemoryHack::HookDetour(reinterpret_cast<PVOID*>(&OriginalConstructGTransform), reinterpret_cast<PVOID>(&ConstructGTransform), "Camera::ConstructGTransform")) 
+      // {
+      //    MessageBoxA(nullptr, "FATAL! Camera hook:\nConstructGTransform failed.", "Luma", MB_ICONERROR);
+      //    std::exit(EXIT_FAILURE);
+      // }
+
+      // ParseTAAJitter
+      OriginalParseTAAJitter = reinterpret_cast<ParseTAAJitterFunction>(MemoryHack::base_game + 0x04A7320);
+      if (!MemoryHack::HookDetour(reinterpret_cast<PVOID*>(&OriginalParseTAAJitter), reinterpret_cast<PVOID>(&ParseTAAJitter), "Camera::ParseTAAJitter")) 
       {
-         MessageBoxA(nullptr, "FATAL! Camera hook:\nCALL mismatch.", "Luma", MB_ICONERROR);
+         MessageBoxA(nullptr, "FATAL! Camera hook:\nParseTAAJitter failed.", "Luma", MB_ICONERROR);
          std::exit(EXIT_FAILURE);
       }
-
-      // hook
-      OriginalConstructGTransform = reinterpret_cast<CameraFunction>(MemoryHack::base_game + offset_target);
-      MemoryHack::HookDetour(reinterpret_cast<PVOID*>(&OriginalConstructGTransform), reinterpret_cast<PVOID>(&ConstructGTransform), "Camera::ConstructGTransform");
    }
 
    void OnLoad()
    {
       int jitter_mode;
-      if (reshade::get_config_value(nullptr, NAME, Jitter::reshadesave_mode, jitter_mode))
+      if (UserConfigGet(Jitter::reshadesave_mode, jitter_mode))
          Jitter::mode = static_cast<Jitter::Mode>(jitter_mode);
 
-      reshade::get_config_value(nullptr, NAME, Jitter::reshadesave_only_while_paused, Jitter::only_while_paused);
+      UserConfigGet(Jitter::reshadesave_only_while_paused, Jitter::only_while_paused);
+   }
+
+   void OnDrawOrDispatchEarly(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data, uint32_t ps)
+   {
+      // Shot update
+      [[unlikely]] if (RenderTracker::draw_index == 0) // only 0th Draw()
+      {         
+         uint32_t new_shot = *MemoryHack::ptr_pvShotNumber();
+         Shot::is_new_shot = new_shot != Shot::curr;
+         Shot::curr = new_shot;
+      }
+   }
+
+   void OnPresent()
+   {
+      Jitter::CalculateSetJitterForParse();
    }
 }
 
@@ -1427,15 +2468,15 @@ namespace HighFPS
 
    bool IsReady()
    {
-      return MemoryHack::ptr_puiGameLimit != nullptr && MemoryHack::ptr_menuFlagPtr != nullptr;
+      return MemoryHack::ptr_puiGameLimit() && MemoryHack::ptr_menuFlagStruct;
    }
 
    void OnLoad(reshade::api::effect_runtime* runtime)
    {
       // ini
-      reshade::get_config_value(runtime, NAME, "HighFPS_enabled", enabled);
-      reshade::get_config_value(runtime, NAME, "HighFPS_limit", limit);
-      reshade::get_config_value(runtime, NAME, "HighFPS_menu_clamp", menu_clamp);
+      UserConfigGet("HighFPS_enabled", enabled);
+      UserConfigGet("HighFPS_limit", limit);
+      UserConfigGet("HighFPS_menu_clamp", menu_clamp);
    }
 
    void OnInitSwapchain(uint change_count) // this is safe, when all DLLs are hooked
@@ -1462,13 +2503,13 @@ namespace HighFPS
       if (!enabled || !IsReady()) return;
       uint32_t target = static_cast<uint32_t>(limit);
       if (menu_clamp && MemoryHack::IsMenu()) target = 60u;
-      *MemoryHack::ptr_puiGameLimit = target; //no need for VirtualProtect
+      *MemoryHack::ptr_puiGameLimit() = target; //no need for VirtualProtect
    }
 
    void Unpatch()
    {
       if (!IsReady()) return;
-      *MemoryHack::ptr_puiGameLimit = 60u;
+      *MemoryHack::ptr_puiGameLimit() = 60u;
    }
 }
 
@@ -1508,28 +2549,62 @@ namespace ProgressBar
       if (ImGui::ColorEdit3("Color", &color_unorm.x))
       {
          cb_luma_global_settings.GameSettings.ProgressBarColorPacked = ColorGetPacked(color_unorm);
-         reshade::set_config_value(runtime, NAME, "ProgressBarColorPacked", cb_luma_global_settings.GameSettings.ProgressBarColorPacked);
+         UserConfigSet("ProgressBarColorPacked", cb_luma_global_settings.GameSettings.ProgressBarColorPacked);
       }
 
       ImGui::NewLine();
       DrawColoredSubHeader("Progress");
 
-      //ui progress bar
-      float progress_ratio_ui = *MemoryHack::ptr_pvTimeSec / *MemoryHack::ptr_pvTimeTotalSec;
+      float progress_ratio_ui = *MemoryHack::ptr_pvTimeSec() / *MemoryHack::ptr_pvTimeTotalSec();
       ImGui::PushItemWidth(-FLT_MIN);
       ImGui::ProgressBar(progress_ratio_ui, ImVec2(-FLT_MIN, 0.0f));
       ImGui::PopItemWidth();
 
-      //ui stats
-      ImGui::Text("Time: %.2f / %.2f s", *MemoryHack::ptr_pvTimeSec, *MemoryHack::ptr_pvTimeTotalSec);
-      ImGui::Text("Remaining: %.2f s", *MemoryHack::ptr_pvTimeTotalSec - *MemoryHack::ptr_pvTimeSec);
+      ImGui::BulletText("Time: %.2f / %.2f s", *MemoryHack::ptr_pvTimeSec(), *MemoryHack::ptr_pvTimeTotalSec());
+      ImGui::BulletText("Remaining: %.2f s", *MemoryHack::ptr_pvTimeTotalSec() - *MemoryHack::ptr_pvTimeSec());
+
+      if (UserSettingsMisc::imgui_show_advanced)
+      {
+         ImGui::NewLine();
+         DrawColoredSubHeader("PV");
+
+         // ImGui::BulletText("ID: %d", *MemoryHack::ptr_pvID);
+         int pv_id = *MemoryHack::ptr_pvID();
+         ImGui::DragInt("ID", &pv_id, 0, 0, 0, "%d", ImGuiSliderFlags_NoInput);
+         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Underlying ID.");
+         
+         int pv_shot = *MemoryHack::ptr_pvShotNumber();
+         ImGui::DragInt("Shot", &pv_shot, 0, 0, 0, "%d", ImGuiSliderFlags_NoInput);
+         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("When the camera cuts and teleports, this number should increment.");
+
+         auto rm = MemoryHack::ptr_RenderManagerLite(); ASSERT(rm);
+         auto r = rm->render; ASSERT(r);
+         int stage_index = r->stage_index;
+         ImGui::DragInt("Stage", &stage_index, 0, 0, 0, "%d", ImGuiSliderFlags_NoInput);
+         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The stage/level being used.");
+      
+         static int pv_id_prev = 0;
+         static std::string pv_name = "";
+         if (pv_id != pv_id_prev)
+         {
+            pv_id_prev = pv_id;
+            for (int i = 0; i < 256; i++)
+            {
+               char c = *(MemoryHack::ptr_pvNameString() + i);
+               if (c == '\0') break;
+               pv_name += c;
+            }
+         }
+         ImGui::InputText("Name (maybe)", &pv_name[0], pv_name.size() + 1, ImGuiInputTextFlags_ReadOnly);
+         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The song's name... if the string isn't wack idk.");
+      }
    }
 
    void OnPresent()
    {
       if (ShaderDefineInfo::Get(ShaderDefineInfo::CUSTOM_PROGRESSBAR) == 0) return;
       progress_ratio_prev = progress_ratio;
-      progress_ratio = *MemoryHack::ptr_pvTimeSec / *MemoryHack::ptr_pvTimeTotalSec;
+      progress_ratio = *MemoryHack::ptr_pvTimeSec() / *MemoryHack::ptr_pvTimeTotalSec();
       cb_luma_global_settings.GameSettings.ProgressBarRatio = progress_ratio > progress_ratio_prev ? progress_ratio : -1;
    }
 
@@ -1540,7 +2615,7 @@ namespace ProgressBar
 
       // ProgressBarColorPacked init & load
       cb_luma_global_settings.GameSettings.ProgressBarColorPacked = 0xFFFFFFFF; // white
-      reshade::get_config_value(runtime, NAME, "ProgressBarColorPacked", cb_luma_global_settings.GameSettings.ProgressBarColorPacked);
+      UserConfigGet("ProgressBarColorPacked", cb_luma_global_settings.GameSettings.ProgressBarColorPacked);
    }
 }
 
@@ -1548,14 +2623,14 @@ namespace SeparateUIBrightness
 {
    bool enabled = true;
    
-   constexpr float brightness_menu_def = 80.f;
-   constexpr float brightness_game_def = 300.f;
+   constexpr float brightness_menu_def = 203.f;
+   constexpr float brightness_game_def = 400.f;
    constexpr float transition_ms_up_def = 500;
    constexpr float transition_ms_down_def = 100;
    float brightness_menu = brightness_menu_def;
    float brightness_game = brightness_game_def;
-   float transition_ms_up = transition_ms_up_def;
-   float transition_ms_down = transition_ms_down_def;
+   float transition_ms_up = transition_ms_up_def; // TODO: Luma 1.5 to sec
+   float transition_ms_down = transition_ms_down_def; // TODO: Luma 1.5 to sec
 
    constexpr auto reshadesave_enabled = "SeparateUIBrightnessEnabled";
    constexpr auto reshadesave_menu = "SeparateUIBrightnessMenu";
@@ -1563,7 +2638,7 @@ namespace SeparateUIBrightness
    constexpr auto reshadesave_transition_ms_up = "SeparateUIBrightnessTransitionUp";
    constexpr auto reshadesave_transition_ms_down = "SeparateUIBrightnessTransitionDown";
 
-   TimerTimestamp::TimerTimestamp transition_timer = TimerTimestamp::Default();
+   TimerFromFPS::TimerFromFPS transition_timer = {};
 
    float GetTargetBrightness(bool is_menu) { return is_menu ? brightness_menu : brightness_game; }
    float GetTargetBrightness() { return GetTargetBrightness(MemoryHack::IsMenu()); }
@@ -1575,7 +2650,7 @@ namespace SeparateUIBrightness
       if (use_os_reference_white_level_prev != use_os_reference_white_level)
       {
          if (use_os_reference_white_level) enabled = false; // force off
-         else reshade::get_config_value(runtime, NAME, reshadesave_enabled, enabled); // reapply user setting
+         else UserConfigGet(reshadesave_enabled, enabled); // reapply user setting
       }
       use_os_reference_white_level_prev = use_os_reference_white_level;
    }
@@ -1593,19 +2668,19 @@ namespace SeparateUIBrightness
       //enabled checkmark
       if (ImGui::Checkbox("Enabled", &enabled))
       {
-         reshade::set_config_value(runtime, NAME, reshadesave_enabled, enabled);
+         UserConfigSet(reshadesave_enabled, enabled);
       }
       
       bool is_disabled = !enabled;
       if (is_disabled) ImGui::BeginDisabled();
       {
          if (ImGui::SliderFloat("Menu Brightness", &brightness_menu, 1.f, 1000.f, "%.0f nits"))
-            reshade::set_config_value(runtime, NAME, reshadesave_menu, brightness_menu);
+            UserConfigSet(reshadesave_menu, brightness_menu);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("UI paper white when browsing menus.");
          DrawResetButton(brightness_menu, brightness_menu_def, reshadesave_menu, runtime);
 
          if (ImGui::SliderFloat("Game Brightness", &brightness_game, 1.f, 1000.f, "%.0f nits"))
-            reshade::set_config_value(runtime, NAME, reshadesave_game, brightness_game);
+            UserConfigSet(reshadesave_game, brightness_game);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("UI paper white when playing a PV / in gameplay.");
          DrawResetButton(brightness_game, brightness_game_def, reshadesave_game, runtime);
          
@@ -1613,7 +2688,7 @@ namespace SeparateUIBrightness
          if (ImGui::SliderFloat("Transition Time: Up", &transition_up_s, 0.f, 2.f, "%.2f s"))
          {
             transition_ms_up = transition_up_s * 1000.f;
-            reshade::set_config_value(runtime, NAME, reshadesave_transition_ms_up, transition_ms_up);
+            UserConfigSet(reshadesave_transition_ms_up, transition_ms_up);
          }
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Smooths out the transition when brightness increases.");
          DrawResetButton(transition_ms_up, transition_ms_up_def, reshadesave_transition_ms_up, runtime);
@@ -1622,7 +2697,7 @@ namespace SeparateUIBrightness
          if (ImGui::SliderFloat("Transition Time: Down", &transition_down_s, 0.f, 2.f, "%.2f s"))
          {
             transition_ms_down = transition_down_s * 1000.f;
-            reshade::set_config_value(runtime, NAME, reshadesave_transition_ms_down, transition_ms_down);
+            UserConfigSet(reshadesave_transition_ms_down, transition_ms_down);
          }
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Smooths out the transition when brightness decreases.");
          DrawResetButton(transition_ms_down, transition_ms_down_def, reshadesave_transition_ms_down, runtime);
@@ -1643,7 +2718,7 @@ namespace SeparateUIBrightness
 
       // menu change to start timer
       static bool is_menu_prev = false;
-      bool is_menu_curr = (!DEVELOPMENT || IsModEnabled()) && MemoryHack::IsMenuButNotPausedInPV();
+      bool is_menu_curr = (!DEVELOPMENT || IsModEnabled()) && MemoryHack::IsMenuAndNotUnpausedWhileInProgressPV();
       static float brightness_on_start = 0;
       [[unlikely]] if (is_menu_prev != is_menu_curr)
       {
@@ -1661,7 +2736,7 @@ namespace SeparateUIBrightness
          float diff_ratio = curr_diff / full_diff;
          float scaled_transition_ms = transition_ms * diff_ratio;
          
-         transition_timer.Start(scaled_transition_ms);
+         transition_timer.StartMS(scaled_transition_ms);
       }
 
       // update
@@ -1671,20 +2746,99 @@ namespace SeparateUIBrightness
       }
       else [[unlikely]]
       {
-         auto ur = transition_timer.Update();
-         cb_luma_global_settings.UIPaperWhite = std::lerp(brightness_on_start, GetTargetBrightness(is_menu_curr), ur.ratio_until_finish);
+         transition_timer.Update();
+         cb_luma_global_settings.UIPaperWhite = std::lerp(brightness_on_start, GetTargetBrightness(is_menu_curr), transition_timer.GetRatioCompleted());
       }
    }
 
    void OnLoad(reshade::api::effect_runtime* runtime)
    {
-      reshade::get_config_value(runtime, NAME, reshadesave_enabled, enabled);
+      UserConfigGet(reshadesave_enabled, enabled);
       if (use_os_reference_white_level) enabled = false; // conflicts if not.
       
-      reshade::get_config_value(runtime, NAME, reshadesave_menu, brightness_menu);
-      reshade::get_config_value(runtime, NAME, reshadesave_game, brightness_game);
-      reshade::get_config_value(runtime, NAME, reshadesave_transition_ms_up, transition_ms_up);
-      reshade::get_config_value(runtime, NAME, reshadesave_transition_ms_down, transition_ms_down);
+      UserConfigGet(reshadesave_menu, brightness_menu);
+      UserConfigGet(reshadesave_game, brightness_game);
+      UserConfigGet(reshadesave_transition_ms_up, transition_ms_up);
+      UserConfigGet(reshadesave_transition_ms_down, transition_ms_down);
+   }
+}
+
+namespace AutoExposureFix
+{
+   int fps_limit = 60;
+   constexpr auto reshadesave = "AutoExposureFix";
+   bool IsEnabled() { return fps_limit > 0; }
+   float LimitToSeconds() { return 1.f / static_cast<float>(fps_limit); }
+
+   int viewport_curr_index = 0;
+   TimerFromFPS::TimerFromFPS timer = {};
+
+   bool UpdateAndGetIsLimitAllowed()
+   {
+      // update loop
+      timer.Update();
+
+      // allow
+      if (timer.IsCompleted())
+      {
+         timer.StartSec(LimitToSeconds());
+         return true;
+      }
+
+      // disallow
+      return false;
+   }
+
+   DrawOrDispatchOverrideType OnDrawOrDispatchOverride(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data, uint32_t ps)
+   {
+      ASSERT_MSG(!(ps == ShaderHashesLists::AutoExposure0 && RenderTracker::is_drawn_to_autoexposure0), "AutoExposureFix: Already drawn!");
+      
+      // gatekeep: N/A
+      if (!IsEnabled() || ps != ShaderHashesLists::AutoExposure0 || RenderTracker::is_drawn_to_autoexposure0 || TonemapInfo::GetIsDrawnTonemapOrFinal(cb_luma_global_settings.GameSettings.TonemapInfo))
+         return DrawOrDispatchOverrideType::None;
+
+      // gatekeep: Render While Paused
+      if (MemoryHack::IsPausedInPV()) return DrawOrDispatchOverrideType::Skip;
+
+      // progress
+      RenderTracker::is_drawn_to_autoexposure0 = true;
+
+      // detect if writing to all 32x1 (clears history) or just 1x1 (preserves history)
+      D3D11_VIEWPORT vp{};
+      UINT num_vp = 1;
+      native_device_context->RSGetViewports(&num_vp, &vp);
+      ASSERT_MSG(num_vp == 1, "AutoExposureFix: Unexpected number of viewports!");
+      ASSERT_MSG(vp.Width == 1 || vp.Width == 32, "AutoExposureFix: Unexpected viewport width!");
+      bool is_clear_mode = vp.Width > 1.f;
+
+      // allow: clear mode
+      if (is_clear_mode)
+      {
+         timer.StartSec(LimitToSeconds());
+         return DrawOrDispatchOverrideType::None;
+      }
+      
+      // allow: redirect index to ours
+      if (UpdateAndGetIsLimitAllowed())
+      {
+         vp.TopLeftX = static_cast<float>(viewport_curr_index);
+         native_device_context->RSSetViewports(1, &vp);
+         viewport_curr_index = (viewport_curr_index + 1) % 32;
+         return DrawOrDispatchOverrideType::None;
+      }
+
+      // disallow: not clear or allowed
+      return DrawOrDispatchOverrideType::Skip;
+   }
+
+   void OnUserSettingsChange()
+   {
+      timer = {};
+   }
+
+   void OnLoad(reshade::api::effect_runtime* runtime)
+   {
+      UserConfigGet(reshadesave, fps_limit);
    }
 }
 
@@ -1835,7 +2989,7 @@ namespace AntiAliasing
                   auto hr2 = native_device->CreateRenderTargetView(Resources::tex.get(), nullptr, Resources::rtv.put());
                   ASSERT_MSG(SUCCEEDED(hr2), "AntiAliasing: hr2");
                
-                  reshade::log::message(reshade::log::level::info, "AntiAliasing: created Resources DLAA");
+                  LogMessage(3, "AntiAliasing: created Resources DLAA");
                }
             }
             
@@ -1892,7 +3046,7 @@ namespace AntiAliasing
                   auto sr_inst_data = device_data.GetSRInstanceData();
                   if (!sr_inst_data) break;
 
-                  // immediate context (should never happen)
+                  // immediate context (should never error)
                   ASSERT_MSG(native_device_context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE, "AntiAliasing: SR only supports immediate context.");
 
                   // dummy motion vectors
@@ -1924,7 +3078,7 @@ namespace AntiAliasing
                   sr_sett_data.render_width = RenderTracker::res_main_color_size.x;
                   sr_sett_data.render_height = RenderTracker::res_main_color_size.y;
                   sr_sett_data.dynamic_resolution = false;
-                  sr_sett_data.hdr = true;
+                  sr_sett_data.hdr = cb_luma_global_settings.DisplayMode == DisplayModeType::HDR;
                   sr_sett_data.inverted_depth = true;
                   sr_sett_data.mvs_jittered = false;
                   sr_sett_data.mvs_x_scale = 1;
@@ -1935,7 +3089,7 @@ namespace AntiAliasing
 
                   // draw data
                   SR::SuperResolutionImpl::DrawData sr_draw_data = {};
-                  sr_draw_data.reset = device_data.force_reset_sr; device_data.force_reset_sr = false; // set & consume
+                  sr_draw_data.reset = device_data.force_reset_sr || Camera::Shot::is_new_shot; device_data.force_reset_sr = false; // set & consume
                   sr_draw_data.output_color = Resources::tex.get();
                   sr_draw_data.source_color = srv0_res.get(); // input is tonemapped gamma, but who cares rn
                   sr_draw_data.depth_buffer = RenderTracker::res_main_depth.get();
@@ -1948,9 +3102,9 @@ namespace AntiAliasing
                   sr_draw_data.pre_exposure = 0.f;
                   sr_draw_data.jitter_x = Camera::Jitter::curr_raw.x * 1;
                   sr_draw_data.jitter_y = Camera::Jitter::curr_raw.y * -1;
-                  sr_draw_data.vert_fov = *MemoryHack::ptr_CameraFovVertDegrees * (3.14159265358979323846f / 180.f);
-                  sr_draw_data.near_plane = *MemoryHack::ptr_CameraNear;
-                  sr_draw_data.far_plane = *MemoryHack::ptr_CameraFar;
+                  sr_draw_data.vert_fov = *MemoryHack::ptr_CameraFovVertDegrees() * (3.14159265358979323846f / 180.f);
+                  sr_draw_data.near_plane = *MemoryHack::ptr_CameraNear();
+                  sr_draw_data.far_plane = *MemoryHack::ptr_CameraFar();
                   sr_draw_data.time_delta = -1.f;
                   sr_draw_data.frame_index = cb_luma_global_settings.FrameIndex;
                   sr_draw_data.user_sharpness = -1.f;
@@ -1996,7 +3150,7 @@ namespace AntiAliasing
    void OnLoad(reshade::api::effect_runtime* runtime)
    {
       int enabled_int = enabled;
-      if (reshade::get_config_value(runtime, NAME, reshadesave_enabled, enabled_int)) enabled = static_cast<Enabled>(enabled_int);
+      if (UserConfigGet(reshadesave_enabled, enabled_int)) enabled = static_cast<Enabled>(enabled_int);
    }
 
    void OnPresent()
@@ -2037,7 +3191,7 @@ namespace SSAA
       {
          uint32_t ssaa_new = override_ssaa;
          uint32_t hd_res_new = ssaa_new > 0 ? 0 : hd_res;
-         reshade::log::message(reshade::log::level::info, std::format("SSAA::RenderInit(): Called with ssaa={}, hd_res={}, ss_alpha_mask={}, npr={}, a5={}. Override to ssaa={}, hd_res={}.", ssaa, hd_res, ss_alpha_mask, npr, a5, ssaa_new, hd_res_new).c_str());
+         LogMessage(3, std::format("SSAA::RenderInit(): Called with ssaa={}, hd_res={}, ss_alpha_mask={}, npr={}, a5={}. Override to ssaa={}, hd_res={}.", ssaa, hd_res, ss_alpha_mask, npr, a5, ssaa_new, hd_res_new).c_str());
          
          OriginalRenderInit(ssaa_new, hd_res, ss_alpha_mask, npr, a5);
 
@@ -2045,7 +3199,7 @@ namespace SSAA
          // if (override_ssaa_prev != override_ssaa)
          // {
          //    override_ssaa_prev = override_ssaa;
-         //    reshade::log::message(reshade::log::level::info, std::format("SSAA: RenderInit() switched to {}.", override_ssaa ? "enabled" : "disabled").c_str());
+         //    LogMessage(3, std::format("SSAA: RenderInit() switched to {}.", override_ssaa ? "enabled" : "disabled").c_str());
          //    ResetAllGraphicsStates(true);
          // }
          // override_ssaa_prev = override_ssaa;
@@ -2061,7 +3215,7 @@ namespace SSAA
          constexpr std::array<uint8_t, 5> pattern = { 0xE8, 0xF2, 0x12, 0x22, 0x00 };
 
          // verify CALL
-         if (!MemoryHack::CheckMemoryPattern(MemoryHack::base_game + offset_call, pattern.data(), pattern.size()))
+         if (std::memcmp(reinterpret_cast<const void*>(MemoryHack::base_game + offset_call), pattern.data(), pattern.size()) != 0)
          {
             MessageBoxA(nullptr, "FATAL! SSAA hook:\nCALL mismatch.", "Luma", MB_ICONERROR);
             std::exit(EXIT_FAILURE);
@@ -2086,7 +3240,7 @@ namespace SSAA
 
    void OnLoad()
    {
-      if (DEVELOPMENT) reshade::get_config_value(nullptr, NAME, reshadesave_override_ssaa, override_ssaa);
+      if (DEVELOPMENT) UserConfigGet(reshadesave_override_ssaa, override_ssaa);
    }
 
    void OnRenderResolutionFound(uint2 render_resolution, DeviceData& device_data)
@@ -2099,7 +3253,7 @@ namespace SSAA
       
       enabled |= Installation::DLLs::SSAAEnabled != nullptr;
       
-      reshade::log::message(reshade::log::level::info, std::format("SSAA::OnRenderResolutionFound(): SSAA {} (Render: {}x{}, Output: {}x{}, DLL: {})", enabled ? "enabled" : "disabled", render_resolution.x, render_resolution.y, device_data.output_resolution.x, device_data.output_resolution.y, Installation::DLLs::SSAAEnabled != nullptr).c_str());
+      LogMessage(3, std::format("SSAA::OnRenderResolutionFound(): SSAA {} (Render: {}x{}, Output: {}x{}, DLL: {})", enabled ? "enabled" : "disabled", render_resolution.x, render_resolution.y, device_data.output_resolution.x, device_data.output_resolution.y, Installation::DLLs::SSAAEnabled != nullptr).c_str());
    }
    
    // normal Final isn't drawn when SSAA. we must find other ways to check
@@ -2293,7 +3447,7 @@ namespace MSAA
          [[unlikely]] if (quality < 0)
          {
             MessageBoxA(nullptr, std::format("Main Color:\nYour GPU denied MSAA {}x.\nDisabling feature.", sample_count).c_str(), "Luma", MB_ICONWARNING | MB_OK);
-            reshade::log::message(reshade::log::level::warning, std::format("MSAA::TryCreate(): MSAA {}x not supported.", sample_count).c_str());
+            LogMessage(2, std::format("MSAA::TryCreate(): MSAA {}x not supported.", sample_count).c_str());
             ShaderDefineInfo::Set(ShaderDefineInfo::CUSTOM_MSAA, 0);
             sample_count = 0;
             return false;
@@ -2359,7 +3513,7 @@ namespace MSAA
          [[unlikely]] if (quality < 0)
          {
             MessageBoxA(nullptr, std::format("Main Color:\nYour GPU denied MSAA {}x.\nDisabling feature.", sample_count).c_str(), "Luma", MB_ICONWARNING | MB_OK);
-            reshade::log::message(reshade::log::level::warning, std::format("MSAA::TryCreate(): MSAA {}x not supported.", sample_count).c_str());
+            LogMessage(2, std::format("MSAA::TryCreate(): MSAA {}x not supported.", sample_count).c_str());
             ShaderDefineInfo::Set(ShaderDefineInfo::CUSTOM_MSAA, 0);
             sample_count = 0;
             return false;
@@ -2688,12 +3842,12 @@ namespace MSAA
                   if (rtv0 == nullptr)
                   {
                      ASSERT_MSG(rtv0 == nullptr, "MSAA Debug Shader Track: dsv_res != nullptr");
-                     reshade::log::message(reshade::log::level::error, std::format("MSAA Debug Shader Track: ps 0x{:08X} RTV0 == nullptr", ps).c_str());
+                     LogMessage(1, std::format("MSAA Debug Shader Track: ps 0x{:08X} RTV0 == nullptr", ps).c_str());
                   }
                   else if (dsv == nullptr)
                   {
                      ASSERT_MSG(dsv == nullptr, "MSAA Debug Shader Track: rtv0_res != nullptr");
-                     reshade::log::message(reshade::log::level::error, std::format("MSAA Debug Shader Track: ps 0x{:08X} DSV == nullptr", ps).c_str());
+                     LogMessage(1, std::format("MSAA Debug Shader Track: ps 0x{:08X} DSV == nullptr", ps).c_str());
                   }
                   else
                   {
@@ -2710,12 +3864,12 @@ namespace MSAA
                      if (dsv_res != orig_dsv_res && dsv_res != Resources::depth_tex)
                      {
                         ASSERT_MSG(dsv_res == orig_dsv_res, "MSAA Debug Shader Track: DSV unbound");
-                        reshade::log::message(reshade::log::level::error, std::format("MSAA Debug Shader Track: ps 0x{:08X} DSV doesn't match original", ps).c_str());
+                        LogMessage(1, std::format("MSAA Debug Shader Track: ps 0x{:08X} DSV doesn't match original", ps).c_str());
                      } 
                      else if (rtv0_res != orig_rtv_res && rtv0_res != Resources::color_tex)
                      {
                         ASSERT_MSG(rtv0_res == orig_rtv_res, "MSAA Debug Shader Track: RTV unbound");
-                        reshade::log::message(reshade::log::level::error, std::format("MSAA Debug Shader Track: ps 0x{:08X} RTV0 doesn't match original", ps).c_str());
+                        LogMessage(1, std::format("MSAA Debug Shader Track: ps 0x{:08X} RTV0 doesn't match original", ps).c_str());
                      }
                   }
                }
@@ -2803,6 +3957,122 @@ namespace MSAA
    }
 }
 
+namespace MotionVectors
+{
+   bool enabled;
+   constexpr const char* reshadesave_enabled = "MotionVectorsEnabled";
+   bool IsEnabled() { return enabled; }
+   
+   enum State : uint8_t
+   {
+      SetupFindCBs,
+      Active,
+   };
+   State state = SetupFindCBs;
+   
+   struct Item
+   {
+      // array of rgb32f SV_POSITION
+      // int vertex index count
+      // array of skining weights
+
+      // equality: same vertex index count, then if collide, compare 
+   };
+
+   namespace Shaders
+   {
+      constexpr const char* Luma_MegaMix_MotionVectors = "Luma_MegaMix_MotionVectors"; // file
+
+      void OnInit()
+      {
+         
+      }
+   }
+
+   namespace Resources
+   {
+      ComPtr<ID3D11Buffer> cb_scene;
+      ComPtr<ID3D11Buffer> cb_batch;
+      ComPtr<ID3D11Buffer> cb_skinning;
+
+      // mvs
+      ComPtr<ID3D11Texture2D> mvs_tex;
+      ComPtr<ID3D11ShaderResourceView> mvs_srv;
+      ComPtr<ID3D11RenderTargetView> mvs_rtv;
+
+      // depth dsv
+      ComPtr<ID3D11Texture2D> depth_tex;
+      ComPtr<ID3D11DepthStencilView> depth_dsv;
+      ComPtr<ID3D11ShaderResourceView> depth_srv;
+
+      void Reset() { cb_skinning.reset(); }
+      
+   }
+
+   DrawOrDispatchOverrideType OnDrawOrDispatchOverride(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data, uint32_t ps, uint32_t vs)
+   {
+      DrawOrDispatchOverrideType result = DrawOrDispatchOverrideType::None;
+
+      // gatekeep
+      if (!IsEnabled()) return result;
+      if (DEVELOPMENT && !IsModEnabled()) return result;
+      if (!RenderTracker::IsMainColorBeingOrHasBeenDrawnTo()) return result; // too early
+      
+      // machine
+      switch (state)
+      {
+         [[unlikely]] case SetupFindCBs:
+         {
+            // wait for useful vs
+            constexpr std::array<uint32_t, 4> vs_setup_useful = {
+               0x163FFFFE, // cloth
+               0x8A058E28, // eye
+               0x392DBD67, // skin
+               0xB826AF2E, // hair
+            };
+            if (!std::ranges::contains(vs_setup_useful, vs)) break;
+
+            // check RTV
+            ComPtr<ID3D11RenderTargetView> rtv;
+            native_device_context->OMGetRenderTargets(1, rtv.put(), nullptr);
+            ASSERT_MSG(rtv != nullptr, "MotionVectors: failed to find RTV");
+            
+            ComPtr<ID3D11Resource> rtv_res;
+            rtv->GetResource(rtv_res.put());
+            uint64_t rtv_handle = reinterpret_cast<uint64_t>(rtv_res.get());
+
+            if (rtv_handle != RenderTracker::res_main_color_handle && rtv_handle != reinterpret_cast<uint64_t>(MSAA::Resources::color_tex.get())) break;
+
+            // get cbs
+            //   Shader    cb0
+            //   Scene     cb1
+            //   Batch     cb2
+            //   Skinning  cb3
+            std::array<ID3D11Buffer*, 3> cb_array;
+            native_device_context->VSGetConstantBuffers(1, cb_array.size(), cb_array.data());
+            Resources::cb_scene.attach(cb_array[1-1]);
+            Resources::cb_batch.attach(cb_array[2-1]);
+            Resources::cb_skinning.attach(cb_array[3-1]);
+            ASSERT_MSG(Resources::cb_scene != nullptr, "MotionVectors: failed to find cb_scene");
+            ASSERT_MSG(Resources::cb_batch != nullptr, "MotionVectors: failed to find cb_batch");
+            ASSERT_MSG(Resources::cb_skinning != nullptr, "MotionVectors: failed to find cb_skinning");
+
+            state = Active;
+            break;
+         }
+         case Active:
+         {
+            
+            break;
+         }
+         default:
+            break;
+      }
+
+      return result;
+   }
+}
+
 namespace SeparableUI
 {
    enum State : uint8_t
@@ -2852,7 +4122,7 @@ namespace SeparableUI
          auto hr2 = native_device->CreateRenderTargetView(tex.get(), nullptr, rtv.put());
          ASSERT_MSG(SUCCEEDED(hr2), "SeparableUI::Create() hr2");
 
-         reshade::log::message(reshade::log::level::info, std::format("SeparableUI::Create() Created resources: {}x{}", tex_desc.Width, tex_desc.Height).c_str());
+         LogMessage(3, std::format("SeparableUI::Create() Created resources: {}x{}", tex_desc.Width, tex_desc.Height).c_str());
       }
    }
 
@@ -3301,7 +4571,7 @@ namespace XeGTAO // partial
          }
 
          // log
-         reshade::log::message(reshade::log::level::info, std::format("XeGTAO::Resource::Create() Created resources for size {}x{}", size.x, size.y).c_str());
+         LogMessage(3, std::format("XeGTAO::Resource::Create() Created resources for size {}x{}", size.x, size.y).c_str());
       }
 
       void Reset()
@@ -3506,7 +4776,7 @@ namespace XeGTAO // partial
          }
 
          // log
-         reshade::log::message(reshade::log::level::info, std::format("XeGTAO::TrySetFromViews() FoundResource updated from shader {:08X} with size {}x{}", ps, FoundResource::size.x, FoundResource::size.y).c_str());
+         LogMessage(3, std::format("XeGTAO::TrySetFromViews() FoundResource updated from shader {:08X} with size {}x{}", ps, FoundResource::size.x, FoundResource::size.y).c_str());
       }
 
       // Create XeGTAO resources
@@ -3570,7 +4840,7 @@ namespace XeGTAO // partial
 
       // Update our CB
       static float fov_prev = 0;
-      float fov = *MemoryHack::ptr_CameraFovVertDegrees;
+      float fov = *MemoryHack::ptr_CameraFovVertDegrees();
       if (fov != fov_prev)
       {
          fov_prev = fov;
@@ -3584,8 +4854,8 @@ namespace XeGTAO // partial
          CreatedResource::cb_data.NDCToViewAdd.y = 1.0f * tanFOV;
          CreatedResource::cb_data.NDCToViewMul_x_PixelSize.x = CreatedResource::cb_data.NDCToViewMul.x * CreatedResource::cb_data.SizeBaseInv.x;
          CreatedResource::cb_data.NDCToViewMul_x_PixelSize.y = CreatedResource::cb_data.NDCToViewMul.y * CreatedResource::cb_data.SizeBaseInv.y;
-         CreatedResource::cb_data.DepthNearInv = 1.0f / *MemoryHack::ptr_CameraNear;
-         CreatedResource::cb_data.DepthFarInv = 1.0f / *MemoryHack::ptr_CameraFar;
+         CreatedResource::cb_data.DepthNearInv = 1.0f / *MemoryHack::ptr_CameraNear();
+         CreatedResource::cb_data.DepthFarInv = 1.0f / *MemoryHack::ptr_CameraFar();
          
          D3D11_MAPPED_SUBRESOURCE mapped_resource;
          native_device_context->Map(CreatedResource::cb.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped_resource);
@@ -3854,9 +5124,9 @@ namespace XeGTAO // partial
 
    void OnLoad(reshade::api::effect_runtime* runtime)
    {
-      reshade::get_config_value(runtime, NAME, reshadesave_enabled, enabled);
-      reshade::get_config_value(runtime, NAME, reshadesave_disallow_for_npr, disallow_for_npr);
-      reshade::get_config_value(runtime, NAME, reshadesave_denoise, denoise_count);
+      UserConfigGet(reshadesave_enabled, enabled);
+      UserConfigGet(reshadesave_disallow_for_npr, disallow_for_npr);
+      UserConfigGet(reshadesave_denoise, denoise_count);
    }
 
    void OnInitSwapchain(bool is_resolution_changed)
@@ -4291,7 +5561,7 @@ namespace SSS
    
    void OnLoad(reshade::api::effect_runtime* runtime)
    {
-      reshade::get_config_value(runtime, NAME, reshadesave_enabled, enabled);
+      UserConfigGet(reshadesave_enabled, enabled);
    }
 
    void HardReset()
@@ -4605,7 +5875,7 @@ namespace Bloom
                      ASSERT_MSG(SUCCEEDED(hr11), "Bloom hr11");
                   }
 
-                  reshade::log::message(reshade::log::level::info, std::format("Bloom: created textures and views for {} mips", Resources::nmips).c_str());
+                  LogMessage(3, std::format("Bloom: created textures and views for {} mips", Resources::nmips).c_str());
                }
 
                //
@@ -4621,7 +5891,7 @@ namespace Bloom
                   buffer_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
                   auto hr = native_device->CreateBuffer(&buffer_desc, nullptr, Shaders::bloom_cb.put());
                   ASSERT_MSG(SUCCEEDED(hr), "Bloom hr bloom_cb");
-                  reshade::log::message(reshade::log::level::info, "Bloom: created constant buffer");
+                  LogMessage(3, "Bloom: created constant buffer");
                }
             
                CBLumaBloomData cb_data;
@@ -4993,10 +6263,10 @@ namespace Bloom
 
    void OnLoad(reshade::api::effect_runtime* runtime)
    {
-      reshade::get_config_value(runtime, NAME, reshadesave_enabled, enabled);
-      reshade::get_config_value(runtime, NAME, reshadesave_sigma, sigma);
-      reshade::get_config_value(runtime, NAME, reshadesave_sigma_increase, sigma_increase);
-      reshade::get_config_value(runtime, NAME, reshadesave_use_highest_mip, use_highest_mip);
+      UserConfigGet(reshadesave_enabled, enabled);
+      UserConfigGet(reshadesave_sigma, sigma);
+      UserConfigGet(reshadesave_sigma_increase, sigma_increase);
+      UserConfigGet(reshadesave_use_highest_mip, use_highest_mip);
    }
 }
 
@@ -5145,7 +6415,7 @@ namespace SpotLightShadows // lit_proj
                auto hr12 = native_device->CreateDepthStencilView(tex.get(), &dsv_desc, Resources::esm_dsv.put());
                ASSERT_MSG(SUCCEEDED(hr12), "SpotLightShadows: OnTonemapDraw hr12");
                
-               reshade::log::message(reshade::log::level::info, "SpotLightShadows: created new color buffer and views");
+               LogMessage(3, "SpotLightShadows: created new color buffer and views");
             }
 
             // clear to 0
@@ -5279,7 +6549,7 @@ namespace SpotLightShadows // lit_proj
 
    void OnLoad(reshade::api::effect_runtime* runtime)
    {
-      reshade::get_config_value(runtime, NAME, reshadesave_enabled, enabled);
+      UserConfigGet(reshadesave_enabled, enabled);
    }
 
    void HardReset()
@@ -5465,7 +6735,7 @@ namespace DepthOfField
             ASSERT_MSG(SUCCEEDED(hrcb), "DepthOfField: Create hrcb");
          }
          
-         reshade::log::message(reshade::log::level::info, std::format("DepthOfField: Created Resources for size {}x{}", tex_desc.Width, tex_desc.Height).c_str());
+         LogMessage(3, std::format("DepthOfField: Created Resources for size {}x{}", tex_desc.Width, tex_desc.Height).c_str());
          return true;
       }
    }
@@ -5625,7 +6895,7 @@ namespace DepthOfField
    void OnLoad(reshade::api::effect_runtime* runtime)
    {
       int enabled_int = enabled;
-      if (reshade::get_config_value(runtime, NAME, reshadesave_enabled, enabled_int)) enabled = static_cast<Enabled>(enabled_int);
+      if (UserConfigGet(reshadesave_enabled, enabled_int)) enabled = static_cast<Enabled>(enabled_int);
    }
 
    void OnPresent()
@@ -5699,7 +6969,7 @@ namespace PS4Blur
          auto hr5 = native_device->CreateRenderTargetView(tex0.get(), nullptr, rtv1.put());
          ASSERT_MSG(SUCCEEDED(hr5), "PS4Blur: Create rtv1 hr5");
 
-         reshade::log::message(reshade::log::level::info, std::format("PS4Blur: Created Resources for size {}x{}", size.x, size.y).c_str());
+         LogMessage(3, std::format("PS4Blur: Created Resources for size {}x{}", size.x, size.y).c_str());
       }
    }
 
@@ -5767,24 +7037,155 @@ namespace PS4Blur
    }
 }
 
-namespace LUTBiasCached
+namespace LUTBiasCached // TODO: rename, this is no longer cache, but calculating new
 {
    constexpr const char* Luma_MegaMix_LUTBiasCached = "Luma_MegaMix_LUTBiasCached";
 
-   constexpr int LUT_CACHE_OUTPUT_SIZE = 2048; // remember to change in HLSL too!
+   constexpr int LUT_CACHE_OUTPUT_SIZE = 512; // remember to change in HLSL too!
+
+   constexpr const char* reshadesave_saturate_power = "LUTBiasCachedSaturatePower";
+   constexpr float saturate_power_def = 1.0f;
+   float saturate_power = saturate_power_def;
+   
+   PUBLISHING_CONSTEXPR bool bypass = false; // if true, will skip LUTBiasCached and use original LUTBias
+
+   namespace Patch
+   {
+      bool patched = false;
+
+      // 1404a42aa 44 39 a3 88 11 00 00  CMP dword ptr [RBX + 0x1188],R12D "if (!update_lut) JMP skip "
+      constexpr auto cmp_addr = MemoryHack::base_game + 0x04A42AA;
+      constexpr std::array<uint8_t, 7> cmp_old = { 0x44, 0x39, 0xA3, 0x88, 0x11, 0x00, 0x00 };
+      constexpr std::array<uint8_t, 7> cmp_new = { 0x45, 0x39, 0xE4, 0x90, 0x90, 0x90, 0x90 }; 
+      
+      void Patch()
+      {
+         [[likely]] if (patched) return;
+         patched = true;
+
+         // // replace: consume update_lut token
+         // {
+         //    // 1404a444d    4c 89 a3 88 11 00 00       MOV    qword ptr [RBX + 0x1188],R12
+         //    auto addr = MemoryHack::base_game + 0x04A444D;
+         //
+         //    // virtual protect for write
+         //    DWORD old_protect;
+         //    VirtualProtect(reinterpret_cast<LPVOID>(addr), 7, PAGE_EXECUTE_READWRITE, &old_protect);
+         //
+         //    constexpr std::array<uint8_t, 7> old_bytes = { 0x4C, 0x89, 0xA3, 0x88, 0x11, 0x00, 0x00 };
+         //    bool is_correct = std::memcmp(reinterpret_cast<void*>(addr), old_bytes.data(), old_bytes.size()) == 0;
+         //    if (!is_correct)
+         //    {
+         //       LogMessage(0, "FATAL: LUTBiasCached: update_lut token bytes are not correct, skipping patch.");
+         //       std::exit(EXIT_FAILURE);
+         //    }
+         //
+         //    // noop
+         //    constexpr std::array<uint8_t, 7> new_bytes = {  0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+         //    auto cs = std::memcpy(reinterpret_cast<void*>(addr), new_bytes.data(), new_bytes.size());
+         //
+         //    // virtual protect
+         //    DWORD temp;
+         //    VirtualProtect(reinterpret_cast<LPVOID>(addr), 7, old_protect, &temp);
+         // }
+         
+         static bool is_first = true;
+         if (is_first) LogMessage(3, std::format("LUTBiasCached: Patching LUTBiasCached at {:X}", cmp_addr).c_str());
+         
+         // VirtualProtect
+         DWORD old_protect; VirtualProtect(reinterpret_cast<LPVOID>(cmp_addr), 7, PAGE_EXECUTE_READWRITE, &old_protect);
+
+         // expected
+         bool is_correct = !is_first || std::memcmp(reinterpret_cast<void*>(cmp_addr), cmp_old.data(), cmp_old.size()) == 0;
+         if (!is_correct)
+         {
+            MessageBoxA(nullptr, "FATAL! LUTBiasCached failed hack.", "Luma", MB_ICONERROR);
+            std::exit(EXIT_FAILURE);
+         }
+
+         // replace 45 39 E4 90 90 90 90 (CMP R12D, R12D, always true so JZ next (jump to consume token) (should also stop lut_texture[2] index flipflop)
+         auto cs = std::memcpy(reinterpret_cast<void*>(cmp_addr), cmp_new.data(), cmp_new.size());
+
+         // VirtualProtect
+         DWORD temp; VirtualProtect(reinterpret_cast<LPVOID>(cmp_addr), 7, old_protect, &temp);
+
+         is_first = false;
+      }
+
+      void Unpatch()
+      {
+         [[likely]] if (!patched) return;
+         patched = false;
+
+         DWORD old_protect; VirtualProtect(reinterpret_cast<LPVOID>(cmp_addr), 7, PAGE_EXECUTE_READWRITE, &old_protect);
+         auto cs = std::memcpy(reinterpret_cast<void*>(cmp_addr), cmp_old.data(), cmp_old.size());
+         DWORD temp; VirtualProtect(reinterpret_cast<LPVOID>(cmp_addr), 7, old_protect, &temp);
+      }
+   }
    
    namespace Resources
    {
       ComPtr<ID3D11ShaderResourceView> srv = nullptr;
       ComPtr<ID3D11UnorderedAccessView> uav = nullptr;
+      ComPtr<ID3D11Buffer> cb = nullptr;
+
+      struct CB
+      {
+         float exponent;
+         float saturate_coeff;
+         float saturate_power;
+         float hdr_stops;
+      };
+      CB cb_data = {};
    }
 
+   struct LastSettings // r->update_lut is actually useless, as it can spam for no reason: Summer Idol
+   {
+      float gamma;
+      float gamma_rate;
+      float saturate_coeff;
+      byte saturate_power;
+      float lut_scale;
+      float hdr_peak;
+      float hdr_scene;
+      bool operator!=(const LastSettings& other) const
+      {
+         return gamma != other.gamma
+         || gamma_rate != other.gamma_rate
+         || saturate_coeff != other.saturate_coeff
+         || saturate_power != other.saturate_power
+         || lut_scale != other.lut_scale
+         || hdr_peak != other.hdr_peak
+         || hdr_scene != other.hdr_scene;
+      }
+   };
+   LastSettings last_settings = {};
+   void ForceDirty() { last_settings.gamma = -1.f; }
+
+   // // 1404a4220 void Renderer_Tonemap(uint64_t *Render,undefined8 param_2,undefined8 param_3)
+   // using RenderTonemapFunction = void(__fastcall*)(MemoryHack::RenderLite* render, uint64_t param_2, uint64_t param_3);
+   // RenderTonemapFunction OriginalRendererTonemap = nullptr;
+   
+   void OnDLLMainLate(DWORD ul_reason_for_call)
+   {
+      if (ul_reason_for_call != DLL_PROCESS_ATTACH) return;
+
+      Patch::Patch();
+   }
+
+   void OnInit()
+   {
+      native_shaders_definitions.emplace(CompileTimeStringHash(Luma_MegaMix_LUTBiasCached), ShaderDefinition(Luma_MegaMix_LUTBiasCached, reshade::api::pipeline_subobject_type::compute_shader));
+   }
+   
    void OnTonemapDraw(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data)
    {
       // gatekeep
-      if (cb_luma_global_settings.DisplayMode != DisplayModeType::HDR && !ShaderDefineInfo::GetB(ShaderDefineInfo::CUSTOM_HDRTONEMAPONSDR)) return;
-      if (!ShaderDefineInfo::GetB(ShaderDefineInfo::CUSTOM_LUT_BLOWOUT_GAUSSIAN)) return;
-      if (DEVELOPMENT && !IsModEnabled()) return;
+      if (bypass || (DEVELOPMENT && !IsModEnabled()))
+      {
+         if constexpr (DEVELOPMENT) Patch::Unpatch();
+      }
+      if constexpr (DEVELOPMENT) Patch::Patch();
 
       // nulls
       constexpr ID3D11UnorderedAccessView* null_uav = nullptr;
@@ -5801,7 +7202,7 @@ namespace LUTBiasCached
          tex_desc.Height = 1;
          tex_desc.MipLevels = 1;
          tex_desc.ArraySize = 1;
-         tex_desc.Format = DXGI_FORMAT_R16_FLOAT;
+         tex_desc.Format = DXGI_FORMAT_R16G16_FLOAT;
          tex_desc.SampleDesc.Count = 1;
          tex_desc.SampleDesc.Quality = 0;
          tex_desc.Usage = D3D11_USAGE_DEFAULT;
@@ -5816,40 +7217,76 @@ namespace LUTBiasCached
          ASSERT_MSG(SUCCEEDED(hr1), "LUTBiasCache: Create hr1");
          auto hr2 = native_device->CreateUnorderedAccessView(tex.get(), nullptr, Resources::uav.put());
          ASSERT_MSG(SUCCEEDED(hr2), "LUTBiasCache: Create hr2");
+
+         D3D11_BUFFER_DESC cb_desc = {};
+         cb_desc.ByteWidth = sizeof(Resources::CB);
+         cb_desc.Usage = D3D11_USAGE_DYNAMIC;
+         cb_desc.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+         cb_desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+         auto hr3 = native_device->CreateBuffer(&cb_desc, nullptr, Resources::cb.put());
+         ASSERT_MSG(SUCCEEDED(hr3), "LUTBiasCache: Create hr3");
       }
 
-      // get & unbind PS SRV2
+      // get
       ComPtr<ID3D11ShaderResourceView> srv2;
       native_device_context->PSGetShaderResources(2, 1, srv2.put());
       if (!srv2) return; // skip if null (so tonemap will also not use LUT)
-      native_device_context->PSSetShaderResources(2, 1, &null_srv);
       
-      // draw CS
-      native_device_context->CSSetShaderResources(0, 1, &srv2);
-      native_device_context->CSSetUnorderedAccessViews(0, 1, &Resources::uav, nullptr);
-      const std::array<ID3D11SamplerState*, 1> samplers = { device_data.sampler_state_point.get() };
-      native_device_context->CSSetSamplers(0, samplers.size(), samplers.data());
-      SetLumaConstantBuffers(native_device_context, cmd_list_data, device_data, reshade::api::shader_stage::compute, LumaConstantBufferType::LumaSettings);
-      native_device_context->CSSetShader(device_data.native_compute_shaders.at(CompileTimeStringHash(Luma_MegaMix_LUTBiasCached)).get(), nullptr, 0);
-      native_device_context->Dispatch((LUT_CACHE_OUTPUT_SIZE + 63) / 64, 1, 1);
+      // dirty?
+      MemoryHack::RenderManagerLite* rm = MemoryHack::ptr_RenderManagerLite(); ASSERT_MSG(rm, "LUTBiasCache: RenderManagerLite is null");
+      MemoryHack::RenderLite* r = rm->render; ASSERT(r);
+      MemoryHack::RenderDataLite* d = r->data; ASSERT(d);
+      LastSettings current_settings = { r->gamma, r->gamma_rate, r->saturate_coeff[r->saturate_select], static_cast<byte>(r->saturate_power), d->lut_scale, cb_luma_global_settings.ScenePeakWhite, cb_luma_global_settings.ScenePaperWhite };
 
-      // clean CS
-      native_device_context->CSSetShaderResources(0, 1, &null_srv);
-      native_device_context->CSSetUnorderedAccessViews(0, 1, &null_uav, nullptr);
-      native_device_context->CSSetShader(null_cs, nullptr, 0);
-      native_device_context->CSSetSamplers(0, 1, &null_sampler);
-      native_device_context->CSSetConstantBuffers(luma_data_cbuffer_index, 1, &null_cb);
+      // update
+      if (current_settings != last_settings)
+      {
+         // update
+         last_settings = current_settings;
 
-      // rebind PS SRV6
-      native_device_context->PSSetShaderResources(2, 1, &srv2);
+         // these never get used...
+         ASSERT_ONCE_MSG(last_settings.lut_scale == 1.0f, "LUTBiasCache: unexpected lut_scale != 1.0f");
+         ASSERT_ONCE_MSG(last_settings.gamma_rate == 1.0f, "LUTBiasCache: unexpected gamma_rate != 1.0f");
+         
+         // update/map cb
+         D3D11_MAPPED_SUBRESOURCE mapped_resource;
+         auto hr = native_device_context->Map(Resources::cb.get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped_resource);
+         ASSERT_MSG(SUCCEEDED(hr), "LUTBiasCache: Map cb failed");
+         
+         Resources::cb_data.exponent = last_settings.gamma * last_settings.gamma_rate * std::clamp(d->lut_scale, 0.1f, 1.f) * 1.5f;
+         Resources::cb_data.saturate_coeff = last_settings.saturate_coeff;
+         Resources::cb_data.saturate_power = static_cast<float>(last_settings.saturate_power) * saturate_power;
+         Resources::cb_data.hdr_stops = log2(last_settings.hdr_peak / last_settings.hdr_scene);
+         
+         memcpy(mapped_resource.pData, &Resources::cb_data, sizeof(Resources::CB));
+         native_device_context->Unmap(Resources::cb.get(), 0);
+
+         // draw CS
+         native_device_context->CSSetUnorderedAccessViews(0, 1, &Resources::uav, nullptr);
+         // const std::array<ID3D11SamplerState*, 1> samplers = { device_data.sampler_state_point.get() };
+         // native_device_context->CSSetSamplers(0, samplers.size(), samplers.data());
+         native_device_context->CSSetConstantBuffers(0, 1, &Resources::cb);
+         native_device_context->CSSetShader(device_data.native_compute_shaders.at(CompileTimeStringHash(Luma_MegaMix_LUTBiasCached)).get(), nullptr, 0);
+         native_device_context->Dispatch((LUT_CACHE_OUTPUT_SIZE + 63) / 64, 1, 1);
+
+         // clean CS
+         native_device_context->CSSetUnorderedAccessViews(0, 1, &null_uav, nullptr);
+         native_device_context->CSSetShader(null_cs, nullptr, 0);
+         // native_device_context->CSSetSamplers(0, 1, &null_sampler);
+         native_device_context->CSSetConstantBuffers(0, 1, &null_cb);
+      }
       
-      // bind PS SRV11 as LUTBiasCache
-      native_device_context->PSSetShaderResources(11, 1, &Resources::srv);
+      // bind PS SRV2 override
+      native_device_context->PSSetShaderResources(2, 1, &Resources::srv);
    }
 
-   void OnInit()
+   void OnPresent()
    {
-      native_shaders_definitions.emplace(CompileTimeStringHash(Luma_MegaMix_LUTBiasCached), ShaderDefinition(Luma_MegaMix_LUTBiasCached, reshade::api::pipeline_subobject_type::compute_shader));
+   }
+
+   void OnLoad()
+   {
+      UserConfigGet(reshadesave_saturate_power, saturate_power);
    }
 }
 
@@ -6222,7 +7659,7 @@ namespace ShadowMap
             ASSERT_MSG(SUCCEEDED(hr11), "ShadowMap: Create() hr11");
 
             // log
-            reshade::log::message(reshade::log::level::info, std::format("ShadowMap: Created Resources for depth {}x{}", depth_size_new, depth_size_new).c_str());
+            LogMessage(3, std::format("ShadowMap: Created Resources for depth {}x{}", depth_size_new, depth_size_new).c_str());
          }
          
          ASSERT_MSG(color_size_new > 0, "ShadowMap: TryCreate() color_size_new is 0");
@@ -6341,7 +7778,7 @@ namespace ShadowMap
             }
             
             // log
-            reshade::log::message(reshade::log::level::info, std::format("ShadowMap: Created Resources for tex {}x{}", color_size_new, color_size_new).c_str());
+            LogMessage(3, std::format("ShadowMap: Created Resources for tex {}x{}", color_size_new, color_size_new).c_str());
          }
       }
    }
@@ -6964,7 +8401,7 @@ namespace ShadowMap
             if (ps != ShaderHashesLists::Blur4Tap)
             {
                ASSERT_ONCE_MSG(false, "ShadowMap: Tex4TapBlur0 ps not 0x4E2A88FE!?!?!");
-               if (DEVELOPMENT) reshade::log::message(reshade::log::level::warning, std::format("ShadowMap: Tex4TapBlur0 ps not 0x4E2A88FE!?!?!. ps={:#010X}", ps).c_str());
+               if (DEVELOPMENT) LogMessage(2, std::format("ShadowMap: Tex4TapBlur0 ps not 0x4E2A88FE!?!?!. ps={:#010X}", ps).c_str());
                break;
             }
 
@@ -7145,8 +8582,8 @@ namespace ShadowMap
 
    void OnLoad(reshade::api::effect_runtime* runtime)
    {
-      reshade::get_config_value(runtime, NAME, reshadesave_enabled_color_mips, enabled_color_mips);
-      reshade::get_config_value(runtime, NAME, reshadesave_color_mips_skip, color_mips_skip);
+      UserConfigGet(reshadesave_enabled_color_mips, enabled_color_mips);
+      UserConfigGet(reshadesave_color_mips_skip, color_mips_skip);
    }
 }
 
@@ -7201,8 +8638,7 @@ namespace DuplicateWorldReflections
    bool state_dof = false; // if true, dof is started and needs to be skipped
    void ResetState()
    {
-      ASSERT_MSG(state != Use || *MemoryHack::ptr_pvTimeSec <= 1, "DuplicateWorldReflections: ResetState() called while in Use state!"); // meaning: setup without any usage???
-      //TODO: if above keeps happening (it doesnt), then invalidate handles, especially if unverified
+      // ASSERT_MSG(state != Use || *MemoryHack::ptr_pvTimeSec() <= 1, "DuplicateWorldReflections: ResetState() called while in Use state!"); // meaning: setup without any usage???
       state = Wait;
       state_dof = false;
    }
@@ -7373,10 +8809,10 @@ namespace DuplicateWorldReflections
          [[unlikely]] if (quality < 0)
          {
             MessageBoxA(nullptr, std::format("Duplicate World Reflections:\nYour GPU denied MSAA {}x.\nDisabling feature.", effective_samplecount_new).c_str(), "Luma", MB_ICONWARNING | MB_OK);
-            reshade::log::message(reshade::log::level::warning, std::format("DuplicateWorldReflections MSAA {}x not supported.", effective_samplecount_new).c_str());
+            LogMessage(2, std::format("DuplicateWorldReflections MSAA {}x not supported.", effective_samplecount_new).c_str());
             effective_samplecount_new = 0;
             desired_msaa = 0;
-            reshade::set_config_value(nullptr, NAME, reshadesave_desired_msaa, desired_msaa);
+            UserConfigSet(reshadesave_desired_msaa, desired_msaa);
          }
 
          // dirty?
@@ -7550,7 +8986,7 @@ namespace DuplicateWorldReflections
          }
 
          ASSERT_MSG(IsReadyResource(), "DuplicateWorldReflections: not ready after create!?");
-         reshade::log::message(reshade::log::level::info, std::format("DuplicateWorldReflections: Created resources {}x{}, {} mips", effective_resolution.x, effective_resolution.y, effective_mips).c_str());
+         LogMessage(3, std::format("DuplicateWorldReflections: Created resources {}x{}, {} mips", effective_resolution.x, effective_resolution.y, effective_mips).c_str());
       }
 
       void DrawDownsample(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, DeviceData& device_data, HandleItem* handle_item)
@@ -7691,6 +9127,7 @@ namespace DuplicateWorldReflections
       if (!enabled) return result;
       if (DEVELOPMENT && !IsModEnabled()) return result;
       if (!RenderTracker::IsDrawnNPRContourLastFrame() && !RenderTracker::IsMainColorBeingOrHasBeenDrawnTo()) return result; // reflections are always drawn after SSS (but only if not NPR garbo skipping everything)
+      if (TonemapInfo::GetIsDrawnTonemapOrFinal(cb_luma_global_settings.GameSettings.TonemapInfo)) return result; // too late
 
       // force state: stop waiting
       if (state == Wait && (RenderTracker::IsDrawnNPRContourLastFrame() || RenderTracker::IsMainColorBeingOrHasBeenDrawnTo())) state = Draw; // TODO: IsDrawnNPRContourLastFrame() is bandaid since we can't detect usage if trashy NPR
@@ -7812,7 +9249,7 @@ namespace DuplicateWorldReflections
 
                // create
                Resources::handles_current = Resources::Handles_CreateCandidate(handle, {tex_desc.Width, tex_desc.Height}, tex.get(), native_device);
-               reshade::log::message(reshade::log::level::info, std::format("DuplicateWorldReflections: Creating new candidate! 0x{:016X} {}x{}", handle, tex_desc.Width, tex_desc.Height).c_str());
+               LogMessage(3, std::format("DuplicateWorldReflections: Creating new candidate! 0x{:016X} {}x{}", handle, tex_desc.Width, tex_desc.Height).c_str());
             }
             ASSERT_MSG(Resources::handles_current, "DuplicateWorldReflections: Blur, current_item null");
             ASSERT_MSG(Resources::handles_current->IsValid(), "DuplicateWorldReflections: Blur, current_item not valid");
@@ -7874,7 +9311,7 @@ namespace DuplicateWorldReflections
                if (Resources::handles_current->handle == srv15_handle)
                {
                   Resources::handles_current->is_verified = true;
-                  reshade::log::message(reshade::log::level::info, std::format("DuplicateWorldReflections: Verified! Is Full Resolution? {}", Resources::handles_current->is_full_resolution).c_str());
+                  LogMessage(3, std::format("DuplicateWorldReflections: Verified! Is Full Resolution? {}", Resources::handles_current->is_full_resolution).c_str());
                }
             }
             // use
@@ -7913,17 +9350,16 @@ namespace DuplicateWorldReflections
    
    void OnLoad(reshade::api::effect_runtime* runtime)
    {
-      reshade::get_config_value(runtime, NAME, reshadesave_enabled, enabled);
-      reshade::get_config_value(runtime, NAME, reshadesave_blur_mips, blur_mips);
-      reshade::get_config_value(runtime, NAME, reshadesave_desired_resolution_x, desired_resolution.x);
-      reshade::get_config_value(runtime, NAME, reshadesave_desired_resolution_y, desired_resolution.y);
-      reshade::get_config_value(runtime, NAME, reshadesave_desired_msaa, desired_msaa);
-      reshade::get_config_value(runtime, NAME, reshadesave_override_full_resolution, override_full_resolution);
+      UserConfigGet(reshadesave_enabled, enabled);
+      UserConfigGet(reshadesave_blur_mips, blur_mips);
+      UserConfigGet(reshadesave_desired_resolution_x, desired_resolution.x);
+      UserConfigGet(reshadesave_desired_resolution_y, desired_resolution.y);
+      UserConfigGet(reshadesave_desired_msaa, desired_msaa);
+      UserConfigGet(reshadesave_override_full_resolution, override_full_resolution);
    }
 
    void OnPresent()
    {
-      if (!enabled) return;
       ResetState();
    }
 }
@@ -8114,7 +9550,7 @@ namespace PictureInPicture
    void OnLoad(reshade::api::effect_runtime* runtime)
    {
       int enabled_int = 0;
-      if (reshade::get_config_value(runtime, NAME, reshadesave_enabled, enabled_int))
+      if (UserConfigGet(reshadesave_enabled, enabled_int))
          enabled = static_cast<Enabled>(enabled_int);
    }
 
@@ -8152,16 +9588,25 @@ namespace LUTBuilderScan
       // skip if old
       if (scanned_lut_res.contains(reinterpret_cast<uint64_t>(res.get()))) return;
 
+      // // query for tex2d desc
+      // ComPtr<ID3D11Texture2D> tex;
+      // auto hr = res->QueryInterface(tex.put());
+      //
+      // D3D11_TEXTURE2D_DESC tex_desc;
+      // tex->GetDesc(&tex_desc);
+      //
+      // LogMessage(3, )
+
       // insert
       scanned_lut_res.insert(reinterpret_cast<uint64_t>(res.get()));
-      reshade::log::message(reshade::log::level::info, std::format("LUTBuilderScan: Found LUTBuilder LUT at SRV2, res={}.", reinterpret_cast<uint64_t>(res.get())).c_str());
+      LogMessage(3, std::format("LUTBuilderScan: Found LUTBuilder LUT at SRV2, res={}.", reinterpret_cast<uint64_t>(res.get())).c_str());
       ASSERT_ONCE_MSG(scanned_lut_res.size() <= 2, "LUTBuilderScan: Found 3 LUTBuilder LUTs, check log!"); // only expect 2
    }
 
    void OnInitSwapchain()
    {
       scanned_lut_res.clear();
-      reshade::log::message(reshade::log::level::info, "LUTBuilderScan: Cleared resource_hashes on swapchain init.");
+      LogMessage(3, "LUTBuilderScan: Cleared resource_hashes on swapchain init.");
    }
 }
 #endif
@@ -8215,14 +9660,17 @@ namespace RenderTracker // partial
       return is_prevent;
    }
 
-   DrawOrDispatchOverrideType OnDrawOrDispatchOverride(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data, uint32_t ps)
+   DrawOrDispatchOverrideType OnDrawOrDispatchEarly(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data, uint32_t ps)
    {
       DrawOrDispatchOverrideType result = DrawOrDispatchOverrideType::None;
-
+      
       // ps_prev
       static uint32_t ps_prev_aux = 0; // since this is called at beginning of OnDrawOrDispatchOverride(), we need 2 variables to correctly store prev
       ps_prev = ps_prev_aux;
       ps_prev_aux = ps;
+
+      // draw_index
+      draw_index++;
       
       // main_color_clears_draws_after ++
       if (count_main_color_clears > 0) count_main_color_clears_draws_after++;
@@ -8246,6 +9694,26 @@ namespace RenderTracker // partial
          case SSSState_Skipped:
          case SSSState_Resolved:
             break;
+      }
+
+      // is_drawing_main_color_3d // TODO: capture ID3DUserDefinedAnnotation::BeginEvent() & ID3DUserDefinedAnnotation::EndEvent()
+      if (IsMainColorBeingOrHasBeenDrawnTo())
+      {
+         // check by RTV & DSV use
+         ComPtr<ID3D11RenderTargetView> rtv;
+         ComPtr<ID3D11DepthStencilView> dsv;
+         native_device_context->OMGetRenderTargets(1, rtv.put(), dsv.put());
+         
+         if (rtv && dsv)
+         {
+            ComPtr<ID3D11Resource> rtv_res;
+            rtv->GetResource(rtv_res.put());
+            ComPtr<ID3D11Resource> dsv_res;
+            dsv->GetResource(dsv_res.put());
+            
+            if (rtv_res.get() == res_main_color.get() && dsv_res.get() == res_main_depth.get())
+               is_drawing_main_color_3d = true;
+         }
       }
 
       // is_drawn_npr_contour
@@ -8310,6 +9778,11 @@ namespace RenderTracker // partial
 
       return result;
    }
+
+   void OnDLLMainAttachEarly(HMODULE hModule)
+   {
+      Passes::OnDLLMainAttachEarly();
+   }
    
    void OnDLLMainAfterCore(DWORD ul_reason_for_call)
    {
@@ -8317,6 +9790,7 @@ namespace RenderTracker // partial
       {
          reshade::register_event<reshade::addon_event::clear_render_target_view>(OnClearRenderTargetViewMegaMix);
          reshade::register_event<reshade::addon_event::copy_resource>(OnCopyResourceMegaMix); // TODO: Luma 1.5
+         Passes::OnDLLMainAttachLate();
       }
       else if (ul_reason_for_call == DLL_PROCESS_DETACH)
       {
@@ -8391,6 +9865,7 @@ namespace RenderTracker // partial
       // reset
       // ASSERT_MSG(!(IsSSSResolved() && count_main_color_clears == 1), "DuplicateWorldReflections OnPresent: SSS for main color resolved, but nothing used it."); // TODO: del, safely triggers when loading
       Reset_State();
+      Passes::OnPresent();
    }
 }
 
@@ -8421,48 +9896,48 @@ namespace UserPresets
          void Apply()
          {
             XeGTAO::enabled = ao_enabled;
-            reshade::set_config_value(nullptr, NAME, XeGTAO::reshadesave_enabled, XeGTAO::enabled);
+            UserConfigSet(XeGTAO::reshadesave_enabled, XeGTAO::enabled);
 
             ShaderDefineInfo::Set(ShaderDefineInfo::XEGTAO_SLICECOUNT, ao_slice);
             
             ShaderDefineInfo::Set(ShaderDefineInfo::XEGTAO_HALFRES, ao_halfres);
 
             SSS::enabled = sss_enabled;
-            reshade::set_config_value(nullptr, NAME, SSS::reshadesave_enabled, SSS::enabled);
+            UserConfigSet(SSS::reshadesave_enabled, SSS::enabled);
 
             ShaderDefineInfo::Set(ShaderDefineInfo::CUSTOM_ESM_DEPTH_NEW_SIZE, shadows_baseres);
 
             ShaderDefineInfo::Set(ShaderDefineInfo::CUSTOM_BLOOM_THRESHOLD_1, bloom_neutral);
 
             Bloom::enabled = bloom_hq;
-            reshade::set_config_value(nullptr, NAME, Bloom::reshadesave_enabled, Bloom::enabled);
+            UserConfigSet(Bloom::reshadesave_enabled, Bloom::enabled);
 
             AntiAliasing::enabled = aa_mode;
-            reshade::set_config_value(nullptr, NAME, AntiAliasing::reshadesave_enabled, AntiAliasing::enabled);
+            UserConfigSet(AntiAliasing::reshadesave_enabled, AntiAliasing::enabled);
             
             ShaderDefineInfo::Set(ShaderDefineInfo::CUSTOM_SSAA_FILTER, aa_ssaafilter);
 
             ShaderDefineInfo::Set(ShaderDefineInfo::CUSTOM_MSAA, aa_msaa);
 
             DuplicateWorldReflections::enabled = reflections_enabled;
-            reshade::set_config_value(nullptr, NAME, DuplicateWorldReflections::reshadesave_enabled, DuplicateWorldReflections::enabled);
+            UserConfigSet(DuplicateWorldReflections::reshadesave_enabled, DuplicateWorldReflections::enabled);
 
             DuplicateWorldReflections::desired_resolution = uint2(RenderTracker::res_main_color_size.x * reflections_ratio, RenderTracker::res_main_color_size.y * reflections_ratio);
             if (DuplicateWorldReflections::desired_resolution.x > 1920) DuplicateWorldReflections::desired_resolution = uint2(1920, static_cast<uint32_t>(DuplicateWorldReflections::desired_resolution.y * (1920.f / DuplicateWorldReflections::desired_resolution.x)));
-            reshade::set_config_value(nullptr, NAME, DuplicateWorldReflections::reshadesave_desired_resolution_x, DuplicateWorldReflections::desired_resolution.x);
-            reshade::set_config_value(nullptr, NAME, DuplicateWorldReflections::reshadesave_desired_resolution_y, DuplicateWorldReflections::desired_resolution.y);
+            UserConfigSet(DuplicateWorldReflections::reshadesave_desired_resolution_x, DuplicateWorldReflections::desired_resolution.x);
+            UserConfigSet(DuplicateWorldReflections::reshadesave_desired_resolution_y, DuplicateWorldReflections::desired_resolution.y);
 
             DuplicateWorldReflections::desired_msaa = reflections_msaa;
-            reshade::set_config_value(nullptr, NAME, DuplicateWorldReflections::reshadesave_desired_msaa, DuplicateWorldReflections::desired_msaa);
+            UserConfigSet(DuplicateWorldReflections::reshadesave_desired_msaa, DuplicateWorldReflections::desired_msaa);
 
             SpotLightShadows::enabled = spotlights_enabled;
-            reshade::set_config_value(nullptr, NAME, SpotLightShadows::reshadesave_enabled, SpotLightShadows::enabled);
+            UserConfigSet(SpotLightShadows::reshadesave_enabled, SpotLightShadows::enabled);
 
             DepthOfField::enabled = dof_enabled;
-            reshade::set_config_value(nullptr, NAME, DepthOfField::reshadesave_enabled, DepthOfField::enabled);
+            UserConfigSet(DepthOfField::reshadesave_enabled, DepthOfField::enabled);
 
             PictureInPicture::enabled = pip_enabled;
-            reshade::set_config_value(nullptr, NAME, PictureInPicture::reshadesave_enabled, static_cast<int>(PictureInPicture::enabled));
+            UserConfigSet(PictureInPicture::reshadesave_enabled, static_cast<int>(PictureInPicture::enabled));
 
             ShaderDefineInfo::Set(ShaderDefineInfo::CUSTOM_HDRTONEMAPONSDR, tonemap);
          }
@@ -8542,6 +10017,24 @@ namespace UserPresets
          ShaderDefineInfo::Set(ShaderDefineInfo::CUSTOM_PS4BLUR_1, enable);
       }
    }
+
+   namespace HDR
+   {
+      void Apply(float peak, float scene_pw)
+      {
+         cb_luma_global_settings.ScenePeakWhite = peak;
+         UserConfigSet("ScenePeakWhite", cb_luma_global_settings.ScenePeakWhite);
+
+         cb_luma_global_settings.ScenePaperWhite = scene_pw;
+         UserConfigSet("ScenePaperWhite", cb_luma_global_settings.ScenePaperWhite);
+
+         SeparateUIBrightness::enabled = true;
+         UserConfigSet(SeparateUIBrightness::reshadesave_enabled, true);
+         
+         SeparateUIBrightness::brightness_game = SeparateUIBrightness::brightness_game_def;
+         UserConfigSet(SeparateUIBrightness::reshadesave_game, SeparateUIBrightness::brightness_game);
+      }
+   }
 }
    
 void ResetAllGraphicsStates(bool is_resolution_changed)
@@ -8572,10 +10065,10 @@ public:
    void OnInit(bool async) override
    {
       // log
-      message(reshade::log::level::info, "OnInit()");
+      LogMessage(3, "OnInit()");
 
       // force same version before load to not reset settings
-      reshade::set_config_value(nullptr, NAME, "Version", Globals::VERSION); // TODO: WHY IS THIS TROLLING?!?!?
+      UserConfigSet("Version", Globals::VERSION); // TODO: WHY IS THIS TROLLING?!?!?
       
       // ShaderDefines
       ShaderDefineInfo::OnInit();
@@ -8610,9 +10103,6 @@ public:
       default_luma_global_game_settings.GammaPerceptualChrominanceCorrect = cb_luma_global_settings.GameSettings.GammaPerceptualChrominanceCorrect = 0.25f;
       
       // default_luma_global_game_settings.UITransparency = cb_luma_global_settings.GameSettings.UITransparency = 1.f;
-      
-      default_luma_global_game_settings.LUTGaussianBlurStep = cb_luma_global_settings.GameSettings.LUTGaussianBlurStep = 40.f;
-      default_luma_global_game_settings.LUTGaussianBlurBias = cb_luma_global_settings.GameSettings.LUTGaussianBlurBias = 3.1f;
       
       // default_luma_global_game_settings.PCBlowoutLumaEnd = cb_luma_global_settings.GameSettings.PCBlowoutLumaEnd = 2.016f;
       // default_luma_global_game_settings.PCBlowoutPerChannelEnd = cb_luma_global_settings.GameSettings.PCBlowoutPerChannelEnd = 2.64f;
@@ -8674,13 +10164,13 @@ public:
    void OnCreateDevice(ID3D11Device* native_device, DeviceData& device_data) override
    {
       // log
-      message(reshade::log::level::info, "OnCreateDevice()");
+      LogMessage(3, "OnCreateDevice()");
    }
 
    void OnInitSwapchain(reshade::api::swapchain* swapchain) override
    {
       // log
-      message(reshade::log::level::info, "OnInitSwapchain()");
+      LogMessage(3, "OnInitSwapchain()");
       
       auto& device_data = *swapchain->get_device()->get_private_data<DeviceData>();
 
@@ -8694,7 +10184,7 @@ public:
       bool is_resolution_changed = size != last_size;
 
       // log
-      if (is_resolution_changed) reshade::log::message(reshade::log::level::info, std::format("OnInitSwapchain(): resolution changed to {}x{} {}hz", device_data.output_resolution.x, device_data.output_resolution.y, SwapchainInfo::refresh_rate).c_str());
+      if (is_resolution_changed) LogMessage(3, std::format("OnInitSwapchain(): resolution changed to {}x{} {}hz", device_data.output_resolution.x, device_data.output_resolution.y, SwapchainInfo::refresh_rate).c_str());
 
       // event
       Installation::OnInitSwapchain(SwapchainInfo::change_count);
@@ -8714,7 +10204,10 @@ public:
       ShaderHashesLists::OnDrawOrDispatch(native_device, native_device_context, cmd_list_data, device_data, vs, ps, cs);
 
       // RenderTracker
-      RenderTracker::OnDrawOrDispatchOverride(native_device, native_device_context, cmd_list_data, device_data, ps);
+      RenderTracker::OnDrawOrDispatchEarly(native_device, native_device_context, cmd_list_data, device_data, ps);
+
+      // Camera
+      Camera::OnDrawOrDispatchEarly(native_device, native_device_context, cmd_list_data, device_data, ps);
 
       auto IsDrawFinal = [&]() -> bool { return ps == ShaderHashesLists::Final /*|| ps == ShaderHashesLists::FinalMagnify*/ || SSAA::IsFinalDrawing(native_device, native_device_context, cmd_list_data, device_data, ps); };
 
@@ -8966,7 +10459,9 @@ public:
    void OnPresent(ID3D11Device* native_device, DeviceData& device_data)
    {
       // event
+      PVTracker::OnPresent();
       RenderTracker::OnPresent();
+      Camera::OnPresent();
       MSAA::OnPresent();
       CachedCB::OnPresent(); 
       HighFPS::Patch();
@@ -8980,106 +10475,114 @@ public:
       SpotLightShadows::OnPresent();
       AntiAliasing::OnPresent();
       DepthOfField::OnPresent();
+      LUTBiasCached::OnPresent();
       ShadowMap::OnPresent();
       DuplicateWorldReflections::OnPresent();
       PictureInPicture::OnPresent();
-      
+      // TimerTimestamp::OnPresent();
+
       // reset TonemapInfo
       TonemapInfo::tonemapinfo_prev = cb_luma_global_settings.GameSettings.TonemapInfo;
       cb_luma_global_settings.GameSettings.TonemapInfo = TonemapInfo::GetDefaultReset();
       device_data.has_drawn_main_post_processing = false;
-
-      // TimerTimestamp
-      TimerTimestamp::OnPresent();
    }
 
    void LoadConfigs() override
    {
       //log
-      message(reshade::log::level::info, "LoadConfigs()");
+      LogMessage(3, "LoadConfigs()");
       
       reshade::api::effect_runtime* runtime = nullptr;
 
       ShaderDefineInfo::OnLoadConfigs();
 
       //try force 400 nits
-      if (!reshade::get_config_value(runtime, NAME, "ScenePeakWhite", cb_luma_global_settings.ScenePeakWhite))
+      if (!UserConfigGet("ScenePeakWhite", cb_luma_global_settings.ScenePeakWhite))
       {
          cb_luma_global_settings.ScenePeakWhite = 400.f;
-         reshade::set_config_value(runtime, NAME, "ScenePeakWhite", cb_luma_global_settings.ScenePeakWhite);
+         UserConfigSet("ScenePeakWhite", cb_luma_global_settings.ScenePeakWhite);
       }
 
+      if (!UserConfigGet("ScenePaperWhite", cb_luma_global_settings.ScenePaperWhite))
+      {
+         cb_luma_global_settings.ScenePaperWhite = 250.f;
+         UserConfigSet("ScenePaperWhite", cb_luma_global_settings.ScenePaperWhite);
+      }
+
+      if (!UserConfigGet("UIPaperWhite", cb_luma_global_settings.UIPaperWhite))
+      {
+         cb_luma_global_settings.UIPaperWhite = 400.f;
+         UserConfigSet("UIPaperWhite", cb_luma_global_settings.UIPaperWhite);
+      }
+      
       //Load custom settings
-      reshade::get_config_value(runtime, NAME, "TonemapperMaxExpected", CachedCB::white_clip /*cb_luma_global_settings.GameSettings.TonemapperMaxExpected*/);
-      reshade::get_config_value(runtime, NAME, "BloomStrength", cb_luma_global_settings.GameSettings.BloomStrength);
-      reshade::get_config_value(runtime, NAME, "BloomStrengthsX", cb_luma_global_settings.GameSettings.BloomStrengths.x);
-      reshade::get_config_value(runtime, NAME, "BloomStrengthsY", cb_luma_global_settings.GameSettings.BloomStrengths.y);
-      reshade::get_config_value(runtime, NAME, "BloomStrengthsZ", cb_luma_global_settings.GameSettings.BloomStrengths.z);
-      reshade::get_config_value(runtime, NAME, "BloomStrengthsW", cb_luma_global_settings.GameSettings.BloomStrengths.w);
-      reshade::get_config_value(runtime, NAME, "PerChannelLuminanceReductionEmulateStrength", cb_luma_global_settings.GameSettings.PerChannelLuminanceReductionEmulateStrength);
+      UserConfigGet("TonemapperMaxExpected", CachedCB::white_clip /*cb_luma_global_settings.GameSettings.TonemapperMaxExpected*/);
+      UserConfigGet("BloomStrength", cb_luma_global_settings.GameSettings.BloomStrength);
+      UserConfigGet("BloomStrengthsX", cb_luma_global_settings.GameSettings.BloomStrengths.x);
+      UserConfigGet("BloomStrengthsY", cb_luma_global_settings.GameSettings.BloomStrengths.y);
+      UserConfigGet("BloomStrengthsZ", cb_luma_global_settings.GameSettings.BloomStrengths.z);
+      UserConfigGet("BloomStrengthsW", cb_luma_global_settings.GameSettings.BloomStrengths.w);
+      UserConfigGet("PerChannelLuminanceReductionEmulateStrength", cb_luma_global_settings.GameSettings.PerChannelLuminanceReductionEmulateStrength);
       
-      reshade::get_config_value(runtime, NAME, "GammaCorrection22PaperWhite", cb_luma_global_settings.GameSettings.GammaCorrection22PaperWhite);
-      reshade::get_config_value(runtime, NAME, "GammaPerceptualChrominanceCorrect", cb_luma_global_settings.GameSettings.GammaPerceptualChrominanceCorrect);
+      UserConfigGet("GammaCorrection22PaperWhite", cb_luma_global_settings.GameSettings.GammaCorrection22PaperWhite);
+      UserConfigGet("GammaPerceptualChrominanceCorrect", cb_luma_global_settings.GameSettings.GammaPerceptualChrominanceCorrect);
 
-      // reshade::get_config_value(runtime, NAME, "UITransparency", cb_luma_global_settings.GameSettings.UITransparency);
-      
-      reshade::get_config_value(runtime, NAME, "LUTGaussianBlurStep", cb_luma_global_settings.GameSettings.LUTGaussianBlurStep);
-      reshade::get_config_value(runtime, NAME, "LUTGaussianBlurBias", cb_luma_global_settings.GameSettings.LUTGaussianBlurBias);
-      
-      // reshade::get_config_value(runtime, NAME, "PCBlowoutLumaEnd", cb_luma_global_settings.GameSettings.PCBlowoutLumaEnd);
-      // reshade::get_config_value(runtime, NAME, "PCBlowoutPerChannelClip", cb_luma_global_settings.GameSettings.PCBlowoutPerChannelClip);
-      // reshade::get_config_value(runtime, NAME, "PCBlowoutPerChannelEnd", cb_luma_global_settings.GameSettings.PCBlowoutPerChannelEnd);
-      // reshade::get_config_value(runtime, NAME, "PCBlowoutPerChannel2ndStartRatio", cb_luma_global_settings.GameSettings.PCBlowoutPerChannel2ndStartRatio);
-      // reshade::get_config_value(runtime, NAME, "PCBlowoutPerChannel2ndEnd", cb_luma_global_settings.GameSettings.PCBlowoutPerChannel2ndEnd);
-      
-      reshade::get_config_value(runtime, NAME, "FakeBT2020Chroma", cb_luma_global_settings.GameSettings.FakeBT2020Chroma);
-      reshade::get_config_value(runtime, NAME, "FakeBT2020Luma", cb_luma_global_settings.GameSettings.FakeBT2020Luma);
-      
-      reshade::get_config_value(runtime, NAME, "UpscaleMovPumboPow", cb_luma_global_settings.GameSettings.UpscaleMovPumboPow);
-      reshade::get_config_value(runtime, NAME, "UpscaleBGSpritesMax", cb_luma_global_settings.GameSettings.UpscaleBGSpritesMax);
-      reshade::get_config_value(runtime, NAME, "UpscaleBGSpritesExp", cb_luma_global_settings.GameSettings.UpscaleBGSpritesExp);
-      reshade::get_config_value(runtime, NAME, "UpscaleToonMax", cb_luma_global_settings.GameSettings.UpscaleToonMax);
-      reshade::get_config_value(runtime, NAME, "UpscaleToonExp", cb_luma_global_settings.GameSettings.UpscaleToonExp);
+      // UserConfigGet("UITransparency", cb_luma_global_settings.GameSettings.UITransparency);
 
-      reshade::get_config_value(runtime, NAME, "HUDBrightnessHealthBar", cb_luma_global_settings.GameSettings.HUDBrightnessHealthBar);
-      reshade::get_config_value(runtime, NAME, "HUDBrightnessHealthBarDelta", cb_luma_global_settings.GameSettings.HUDBrightnessHealthBarDelta);
-      reshade::get_config_value(runtime, NAME, "HUDBrightnessProgressBar", cb_luma_global_settings.GameSettings.HUDBrightnessProgressBar);
-      reshade::get_config_value(runtime, NAME, "HUDBrightnessCommonIcons", cb_luma_global_settings.GameSettings.HUDBrightnessCommonIcons);
-      reshade::get_config_value(runtime, NAME, "HUDBrightnessNoteResponse", cb_luma_global_settings.GameSettings.HUDBrightnessNoteResponse);
-      reshade::get_config_value(runtime, NAME, "HUDBrightnessHoldComboBg", cb_luma_global_settings.GameSettings.HUDBrightnessHoldComboBg);
-      reshade::get_config_value(runtime, NAME, "HUDBrightnessPJDLogo", cb_luma_global_settings.GameSettings.HUDBrightnessPJDLogo);
+      // UserConfigGet("PCBlowoutLumaEnd", cb_luma_global_settings.GameSettings.PCBlowoutLumaEnd);
+      // UserConfigGet("PCBlowoutPerChannelClip", cb_luma_global_settings.GameSettings.PCBlowoutPerChannelClip);
+      // UserConfigGet("PCBlowoutPerChannelEnd", cb_luma_global_settings.GameSettings.PCBlowoutPerChannelEnd);
+      // UserConfigGet("PCBlowoutPerChannel2ndStartRatio", cb_luma_global_settings.GameSettings.PCBlowoutPerChannel2ndStartRatio);
+      // UserConfigGet("PCBlowoutPerChannel2ndEnd", cb_luma_global_settings.GameSettings.PCBlowoutPerChannel2ndEnd);
+      
+      UserConfigGet("FakeBT2020Chroma", cb_luma_global_settings.GameSettings.FakeBT2020Chroma);
+      UserConfigGet("FakeBT2020Luma", cb_luma_global_settings.GameSettings.FakeBT2020Luma);
+      
+      UserConfigGet("UpscaleMovPumboPow", cb_luma_global_settings.GameSettings.UpscaleMovPumboPow);
+      UserConfigGet("UpscaleBGSpritesMax", cb_luma_global_settings.GameSettings.UpscaleBGSpritesMax);
+      UserConfigGet("UpscaleBGSpritesExp", cb_luma_global_settings.GameSettings.UpscaleBGSpritesExp);
+      UserConfigGet("UpscaleToonMax", cb_luma_global_settings.GameSettings.UpscaleToonMax);
+      UserConfigGet("UpscaleToonExp", cb_luma_global_settings.GameSettings.UpscaleToonExp);
 
-      reshade::get_config_value(runtime, NAME, "CGContrast", cb_luma_global_settings.GameSettings.CGContrast);
-      reshade::get_config_value(runtime, NAME, "CGContrastMidGray", cb_luma_global_settings.GameSettings.CGContrastMidGray);
-      reshade::get_config_value(runtime, NAME, "CGSaturation", cb_luma_global_settings.GameSettings.CGSaturation);
-      reshade::get_config_value(runtime, NAME, "CGHighlightsStrength", cb_luma_global_settings.GameSettings.CGHighlightsStrength);
-      reshade::get_config_value(runtime, NAME, "CGHighlightsMidGray", cb_luma_global_settings.GameSettings.CGHighlightsMidGray);
-      reshade::get_config_value(runtime, NAME, "CGShadowsStrength", cb_luma_global_settings.GameSettings.CGShadowsStrength);
-      reshade::get_config_value(runtime, NAME, "CGShadowsMidGray", cb_luma_global_settings.GameSettings.CGShadowsMidGray);
-      
-      reshade::get_config_value(runtime, NAME, "XeGTAOFinalPower", cb_luma_global_settings.GameSettings.XeGTAOFinalPower);
-      
-      reshade::get_config_value(runtime, NAME, "SSSRadius", cb_luma_global_settings.GameSettings.SSSRadius);
-      reshade::get_config_value(runtime, NAME, "SSSEyeDodge", cb_luma_global_settings.GameSettings.SSSEyeDodge);
-      reshade::get_config_value(runtime, NAME, "SkinSpecular", cb_luma_global_settings.GameSettings.SkinSpecular);
-      
-      reshade::get_config_value(runtime, NAME, "FrameBlendRatio", cb_luma_global_settings.GameSettings.FrameBlendRatio);
-      
-      reshade::get_config_value(runtime, NAME, "NPRContourStrength", cb_luma_global_settings.GameSettings.NPRContourStrength);
-      reshade::get_config_value(runtime, NAME, "NPRContourRadius", cb_luma_global_settings.GameSettings.NPRContourRadius);
-      
-      reshade::get_config_value(runtime, NAME, "RCAS", cb_luma_global_settings.GameSettings.RCAS);
-      
-      reshade::get_config_value(runtime, NAME, "IsUI", UserSettingsMisc::is_draw_game_ui);
-      int draw_game_ui_text_int = 1; reshade::get_config_value(runtime, NAME, "IsUIText", draw_game_ui_text_int); UserSettingsMisc::draw_game_ui_text = draw_game_ui_text_int;
-      reshade::get_config_value(runtime, NAME, "IsSkipUntilUI", UserSettingsMisc::is_skip_until_ui); if (ShaderDefineInfo::GetB(ShaderDefineInfo::CUSTOM_SEPARABLEUI)) UserSettingsMisc::is_skip_until_ui = false;
-      reshade::get_config_value(runtime, NAME, "UITransparency", cb_luma_global_settings.GameSettings.UITransparency);
+      UserConfigGet("HUDBrightnessHealthBar", cb_luma_global_settings.GameSettings.HUDBrightnessHealthBar);
+      UserConfigGet("HUDBrightnessHealthBarDelta", cb_luma_global_settings.GameSettings.HUDBrightnessHealthBarDelta);
+      UserConfigGet("HUDBrightnessProgressBar", cb_luma_global_settings.GameSettings.HUDBrightnessProgressBar);
+      UserConfigGet("HUDBrightnessCommonIcons", cb_luma_global_settings.GameSettings.HUDBrightnessCommonIcons);
+      UserConfigGet("HUDBrightnessNoteResponse", cb_luma_global_settings.GameSettings.HUDBrightnessNoteResponse);
+      UserConfigGet("HUDBrightnessHoldComboBg", cb_luma_global_settings.GameSettings.HUDBrightnessHoldComboBg);
+      UserConfigGet("HUDBrightnessPJDLogo", cb_luma_global_settings.GameSettings.HUDBrightnessPJDLogo);
 
-      reshade::get_config_value(runtime, NAME, "UIIsAdvanced", UserSettingsMisc::imgui_show_advanced);
-      reshade::get_config_value(runtime, NAME, "UIIsReadmeDone", UserSettingsMisc::imgui_readme_done);
+      UserConfigGet("CGContrast", cb_luma_global_settings.GameSettings.CGContrast);
+      UserConfigGet("CGContrastMidGray", cb_luma_global_settings.GameSettings.CGContrastMidGray);
+      UserConfigGet("CGSaturation", cb_luma_global_settings.GameSettings.CGSaturation);
+      UserConfigGet("CGHighlightsStrength", cb_luma_global_settings.GameSettings.CGHighlightsStrength);
+      UserConfigGet("CGHighlightsMidGray", cb_luma_global_settings.GameSettings.CGHighlightsMidGray);
+      UserConfigGet("CGShadowsStrength", cb_luma_global_settings.GameSettings.CGShadowsStrength);
+      UserConfigGet("CGShadowsMidGray", cb_luma_global_settings.GameSettings.CGShadowsMidGray);
+      
+      UserConfigGet("XeGTAOFinalPower", cb_luma_global_settings.GameSettings.XeGTAOFinalPower);
+      
+      UserConfigGet("SSSRadius", cb_luma_global_settings.GameSettings.SSSRadius);
+      UserConfigGet("SSSEyeDodge", cb_luma_global_settings.GameSettings.SSSEyeDodge);
+      UserConfigGet("SkinSpecular", cb_luma_global_settings.GameSettings.SkinSpecular);
+      
+      UserConfigGet("FrameBlendRatio", cb_luma_global_settings.GameSettings.FrameBlendRatio);
+      
+      UserConfigGet("NPRContourStrength", cb_luma_global_settings.GameSettings.NPRContourStrength);
+      UserConfigGet("NPRContourRadius", cb_luma_global_settings.GameSettings.NPRContourRadius);
+      
+      UserConfigGet("RCAS", cb_luma_global_settings.GameSettings.RCAS);
+      
+      UserConfigGet("IsUI", UserSettingsMisc::is_draw_game_ui);
+      int draw_game_ui_text_int = 1; UserConfigGet("IsUIText", draw_game_ui_text_int); UserSettingsMisc::draw_game_ui_text = draw_game_ui_text_int;
+      UserConfigGet("IsSkipUntilUI", UserSettingsMisc::is_skip_until_ui); if (ShaderDefineInfo::GetB(ShaderDefineInfo::CUSTOM_SEPARABLEUI)) UserSettingsMisc::is_skip_until_ui = false;
+      UserConfigGet("UITransparency", cb_luma_global_settings.GameSettings.UITransparency);
+
+      UserConfigGet("UIIsAdvanced", UserSettingsMisc::imgui_show_advanced);
+      UserConfigGet("UIIsReadmeDone", UserSettingsMisc::imgui_readme_done);
       if (!UserSettingsMisc::imgui_readme_done) MessageBoxA(nullptr, "Remember to find the Luma tab after opening ReShade!\n\n- Open ReShade: HOME\n- Cycle through tabs: CTRL+TAB", "Luma", MB_OK | MB_ICONINFORMATION);
       
-      reshade::get_config_value(runtime, NAME, "IsGammaCorrectionSyncPaperWhite", UserSettingsMisc::is_gamma_correction_sync_paper_white);
+      UserConfigGet("IsGammaCorrectionSyncPaperWhite", UserSettingsMisc::is_gamma_correction_sync_paper_white);
       if (UserSettingsMisc::is_gamma_correction_sync_paper_white) cb_luma_global_settings.GameSettings.GammaCorrection22PaperWhite = cb_luma_global_settings.ScenePaperWhite;
 
       Camera::OnLoad();
@@ -9097,6 +10600,7 @@ public:
       ShadowMap::OnLoad(runtime);
       DuplicateWorldReflections::OnLoad(runtime);
       PictureInPicture::OnLoad(runtime);
+      LUTBiasCached::OnLoad();
    }
 
    void OnShaderDefinesChanged()
@@ -9150,7 +10654,7 @@ public:
          auto output_mode = OutputHandling::IsHDR10() ? "HDR10 10-bit" : OutputHandling::IsSDR8bit() ? "SDR 8-bit" : "scRGB 16-bit";
          ImGui::BulletText("Output: %s (Display HDR Supported: %s) (Display HDR Enabled: %s)", output_mode, hdr_supported_display ? "true" : "false", hdr_enabled_display ? "true" : "false");
 #if DEVELOPMENT
-         ImGui::BulletText("Luma Display Composition: %s", std::to_string(force_disable_display_composition));
+         ImGui::BulletText("Luma Display Composition: %s", force_disable_display_composition ? "false" : "true");
 #endif
 
          // Render Resolution
@@ -9182,10 +10686,7 @@ public:
          ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("The quickest setup is to use the presets below.");
          ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("CTRL click a slider for keyboard input.");
          ImGui::PopStyleColor();
-         ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("(HDR Users) This mod is tuned for a faithful +1 HDR Stop (e.g. 200 Paper & 400 Peak, 300 Paper & 600 Peak, etc.)."
-                                                                "\nIt's mainly because lighting is done in gamma, which makes bright colors exponentially brighter when unclamped.");
-         ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("(HDR Users) UI elems of PV (e.g. lens flare) can be drawn after HDR tonemap, affected by UI Brightness slider.");
-         ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("(HDR Users) MegaMix/NPR is clamped to SDR (+0 Stops) unless changed otherwise (for the worst tbh).");
+         ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("(HDR Users) MegaMix/NPR is clamped to SDR unless changed otherwise (for the worst tbh).");
 
          // ImGui::NewLine(); //////
          //
@@ -9206,7 +10707,7 @@ public:
          if (ImGui::Button("Dismiss"))
          {
             UserSettingsMisc::imgui_readme_done = true;
-            reshade::set_config_value(runtime, NAME, "UIIsReadmeDone", UserSettingsMisc::imgui_readme_done);
+            UserConfigSet("UIIsReadmeDone", UserSettingsMisc::imgui_readme_done);
          }
       }
       if (DrawCollapsingHeaderEnabledColored("Presets", false, !UserSettingsMisc::imgui_readme_done))
@@ -9221,6 +10722,26 @@ public:
          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 0.5f, 1.f));
          ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Requires MLAA selected in graphics settings!");
          ImGui::PopStyleColor();
+
+         if (cb_luma_global_settings.DisplayMode == DisplayModeType::HDR)
+         {
+            ImGui::NewLine();
+            DrawColoredSubHeader("HDR: Brightness presets.");
+            if (ImGui::Button("Dark Unclipping @ 400")) UserPresets::HDR::Apply(400, 250); ImGui::SameLine();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The most headroom this game can handle before lighting looks inconsistent.");
+
+             if (ImGui::Button("Reduced Clipping @ 400")) UserPresets::HDR::Apply(400, 300); ImGui::SameLine();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("More headroom, but still some clipping for stuff that doesn't deserve to.");
+
+            if (ImGui::Button("SDR Grade @ 400")) UserPresets::HDR::Apply(400, 380); ImGui::SameLine();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Match SDR output and its heavy clipping (already reduced by new tonemapper rolloff) for maximum compatibility.");
+            
+            if (ImGui::Button("Feels Like I'm There @ 600")) UserPresets::HDR::Apply(600, 380); ImGui::SameLine();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The most headroom this game can handle before lighting looks inconsistent.");
+           
+            if (ImGui::Button("Over the Limit @ 800")) UserPresets::HDR::Apply(600, 380); ImGui::SameLine();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Red and blues are obviously glowing.");
+         }
          
          ImGui::NewLine();
          DrawColoredSubHeader("PS4: Enables gamma and frame blending seen on PS4.");
@@ -9231,7 +10752,7 @@ public:
          if (!Installation::DLLs::RenderWhilePaused)
          {
             ImGui::NewLine();
-            DrawColoredSubHeader("If you wish to start tinkering:");
+            DrawColoredSubHeader("If you wish to tinker, consider:");
             if (ImGui::Button("Render While Paused by mok244 (GameBanana)")) OpenURL("https://gamebanana.com/mods/571095");
          }
       }
@@ -9264,7 +10785,7 @@ public:
                {
                   path = Installation::GetModulePath(hModule);
                   path.append("config.toml");
-                  reshade::log::message(reshade::log::level::info, std::format("HighFrameRate.dll config.toml path: {}", path.string().c_str()).c_str());
+                  LogMessage(3, std::format("HighFrameRate.dll config.toml path: {}", path.string().c_str()).c_str());
                   auto config = Installation::ReadConfigToml(path);
                   if (config.contains("vsync"))
                   {
@@ -9308,7 +10829,7 @@ public:
          {
             if (ImGui::Checkbox("Enabled", &HighFPS::enabled))
             {
-               reshade::set_config_value(runtime, NAME, "HighFPS_enabled", HighFPS::enabled);
+               UserConfigSet("HighFPS_enabled", HighFPS::enabled);
                if (!HighFPS::enabled) HighFPS::Unpatch();
             }
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Continuously patches the game's memory to set a new limit.");
@@ -9316,13 +10837,13 @@ public:
             ImGui::BeginDisabled(!HighFPS::enabled);
             {
                if (ImGui::Checkbox("Limit Menus", &HighFPS::menu_clamp))
-                  reshade::set_config_value(runtime, NAME, "HighFPS_menu_clamp", HighFPS::menu_clamp);
+                  UserConfigSet("HighFPS_menu_clamp", HighFPS::menu_clamp);
                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Limit menus to 60FPS.\n\nBtw, unclamping allows for faster UI navigation and decreased load times (loading has frame rate dependent camera spinning phase to warm up level).");
       
                if (ImGui::SliderInt("New Limit", &HighFPS::limit, 0, 1000))
                {
                   if (HighFPS::limit > 0 && HighFPS::limit < 15) HighFPS::limit = 15; //minimum 15 FPS
-                  reshade::set_config_value(runtime, NAME, "HighFPS_limit", HighFPS::limit);
+                  UserConfigSet("HighFPS_limit", HighFPS::limit);
                }
                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Set 0 for none, though this usually causes problems.");
             }
@@ -9341,6 +10862,30 @@ public:
             ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Consider:"); ImGui::SameLine();
             if (ImGui::Button("Display Commander MegaMix+ Fork (GitHub 1-Click Install)")) Installation::InstallDisplayCommander();
          }
+
+         if (UserSettingsMisc::imgui_show_advanced)
+         {
+            ImGui::NewLine();
+            DrawColoredSubHeader("Stats");
+
+            float fps = *MemoryHack::ptr_FPS();
+            ImGui::InputFloat("FPS", &fps, 0.f, 0.f, "%.4f", ImGuiSliderFlags_NoInput);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("FPS, calculated by the game.");
+
+            // TODO: red screen warning (or something) for benchmarking reasons
+
+            float sixty_over_fps = *MemoryHack::ptr_60OverFPS();
+            ImGui::InputFloat("60 Over FPS", &sixty_over_fps, 0.f, 0.f, "%.4f", ImGuiSliderFlags_NoInput);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Ratio, calculated by the game, seems to be used for time scale / delta time.");
+            
+            int game_frame_index = *MemoryHack::ptr_frameIndex();
+            ImGui::DragInt("Frame Index (Game)", &game_frame_index, 0, 0, 0, "%d", ImGuiSliderFlags_NoInput);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Counted by the game.");
+            
+            int luma_frame_index = cb_luma_global_settings.FrameIndex;
+            ImGui::DragInt("Frame Index (Luma)", &luma_frame_index, 0, 0, 0, "%d", ImGuiSliderFlags_NoInput);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Counted by Luma.");
+         }
       }
       ImGui::PopID();
       
@@ -9355,7 +10900,7 @@ public:
             // sync
             if (ImGui::Checkbox("Sync to Scene Paper White", &UserSettingsMisc::is_gamma_correction_sync_paper_white))
             {
-               reshade::set_config_value(runtime, NAME, "IsGammaCorrectionSyncPaperWhite", UserSettingsMisc::is_gamma_correction_sync_paper_white);
+               UserConfigSet("IsGammaCorrectionSyncPaperWhite", UserSettingsMisc::is_gamma_correction_sync_paper_white);
                if (UserSettingsMisc::is_gamma_correction_sync_paper_white) cb_luma_global_settings.GameSettings.GammaCorrection22PaperWhite = cb_luma_global_settings.ScenePaperWhite;
             }
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Encodes weaker sRGB and decodes stronger 2.2, lowering shadows like SDR.");
@@ -9365,7 +10910,7 @@ public:
             if (!UserSettingsMisc::is_gamma_correction_sync_paper_white)
             {
                if (ImGui::SliderFloat("EOTF / Gamma Correction 2.2", &cb_luma_global_settings.GameSettings.GammaCorrection22PaperWhite, 0.f, 500.f, "%.0f"))
-                  reshade::set_config_value(runtime, NAME, "GammaCorrection22PaperWhite", cb_luma_global_settings.GameSettings.GammaCorrection22PaperWhite);
+                  UserConfigSet("GammaCorrection22PaperWhite", cb_luma_global_settings.GameSettings.GammaCorrection22PaperWhite);
                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("This is the threshold, so values only needed/lower are affected.");
                DrawResetButton(cb_luma_global_settings.GameSettings.GammaCorrection22PaperWhite, 203.f, "GammaCorrection22PaperWhite", runtime);
             }
@@ -9395,7 +10940,7 @@ public:
                   if (is_disabled_perceptual) ImGui::BeginDisabled();
                   {
                      if (ImGui::SliderFloat("Perceptual Chrominance Gain Reduction", &cb_luma_global_settings.GameSettings.GammaPerceptualChrominanceCorrect, 0.f, 1.f, "%.4f"))
-                        reshade::set_config_value(runtime, NAME, "GammaPerceptualChrominanceCorrect", cb_luma_global_settings.GameSettings.GammaPerceptualChrominanceCorrect);
+                        UserConfigSet("GammaPerceptualChrominanceCorrect", cb_luma_global_settings.GameSettings.GammaPerceptualChrominanceCorrect);
                      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Reduce chrominance/saturation increase from Gamma Correction in Perceptual mode,\npreventing it from becoming too artificial.");
                      DrawResetButton(cb_luma_global_settings.GameSettings.GammaPerceptualChrominanceCorrect, default_luma_global_game_settings.GammaPerceptualChrominanceCorrect, "GammaPerceptualChrominanceCorrect", runtime);
                   }
@@ -9461,37 +11006,37 @@ public:
          if (is_disabled) ImGui::BeginDisabled(); 
          {
             if (ImGui::SliderFloat("HUD Brightness: Health Bar", &cb_luma_global_settings.GameSettings.HUDBrightnessHealthBar, 0.f, 1.f))
-               reshade::set_config_value(runtime, NAME, "HUDBrightnessHealthBar", cb_luma_global_settings.GameSettings.HUDBrightnessHealthBar);
+               UserConfigSet("HUDBrightnessHealthBar", cb_luma_global_settings.GameSettings.HUDBrightnessHealthBar);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Brightness multiplier for Health Bar.");
             DrawResetButton(cb_luma_global_settings.GameSettings.HUDBrightnessHealthBar, default_luma_global_game_settings.HUDBrightnessHealthBar, "HUDBrightnessHealthBar", runtime);
 
             if (ImGui::SliderFloat("HUD Brightness: Health Bar Delta", &cb_luma_global_settings.GameSettings.HUDBrightnessHealthBarDelta, 0.f, 1.f))
-               reshade::set_config_value(runtime, NAME, "HUDBrightnessHealthBarDelta", cb_luma_global_settings.GameSettings.HUDBrightnessHealthBarDelta);
+               UserConfigSet("HUDBrightnessHealthBarDelta", cb_luma_global_settings.GameSettings.HUDBrightnessHealthBarDelta);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Brightness multiplier for Health Bar Delta (piece that lingers on change).");
             DrawResetButton(cb_luma_global_settings.GameSettings.HUDBrightnessHealthBarDelta, default_luma_global_game_settings.HUDBrightnessHealthBarDelta, "HUDBrightnessHealthBarDelta", runtime);
 
             if (ImGui::SliderFloat("HUD Brightness: Progress Bar", &cb_luma_global_settings.GameSettings.HUDBrightnessProgressBar, 0.f, 1.f))
-               reshade::set_config_value(runtime, NAME, "HUDBrightnessProgressBar", cb_luma_global_settings.GameSettings.HUDBrightnessProgressBar);
+               UserConfigSet("HUDBrightnessProgressBar", cb_luma_global_settings.GameSettings.HUDBrightnessProgressBar);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Brightness multiplier for bottom Progress Bar fill.");
             DrawResetButton(cb_luma_global_settings.GameSettings.HUDBrightnessProgressBar, default_luma_global_game_settings.HUDBrightnessProgressBar, "HUDBrightnessProgressBar", runtime);
 
             if (ImGui::SliderFloat("HUD Brightness: Common Misc.", &cb_luma_global_settings.GameSettings.HUDBrightnessCommonIcons, 0.f, 1.f))
-               reshade::set_config_value(runtime, NAME, "HUDBrightnessCommonIcons", cb_luma_global_settings.GameSettings.HUDBrightnessCommonIcons);
+               UserConfigSet("HUDBrightnessCommonIcons", cb_luma_global_settings.GameSettings.HUDBrightnessCommonIcons);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Brightness multiplier for misc. common icons.");
             DrawResetButton(cb_luma_global_settings.GameSettings.HUDBrightnessCommonIcons, default_luma_global_game_settings.HUDBrightnessCommonIcons, "HUDBrightnessCommonIcons", runtime);
             
             if (ImGui::SliderFloat("HUD Brightness: Note Response", &cb_luma_global_settings.GameSettings.HUDBrightnessNoteResponse, 0.f, 1.f))
-               reshade::set_config_value(runtime, NAME, "HUDBrightnessNoteResponse", cb_luma_global_settings.GameSettings.HUDBrightnessNoteResponse);
+               UserConfigSet("HUDBrightnessNoteResponse", cb_luma_global_settings.GameSettings.HUDBrightnessNoteResponse);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Brightness multiplier for the \"boom\" fx when hitting a note.");
             DrawResetButton(cb_luma_global_settings.GameSettings.HUDBrightnessNoteResponse, default_luma_global_game_settings.HUDBrightnessNoteResponse, "HUDBrightnessNoteResponse", runtime);
 
             if (ImGui::SliderFloat("HUD Brightness: Hold Combo BG", &cb_luma_global_settings.GameSettings.HUDBrightnessHoldComboBg, 0.f, 1.f))
-               reshade::set_config_value(runtime, NAME, "HUDBrightnessHoldComboBg", cb_luma_global_settings.GameSettings.HUDBrightnessHoldComboBg);
+               UserConfigSet("HUDBrightnessHoldComboBg", cb_luma_global_settings.GameSettings.HUDBrightnessHoldComboBg);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Brightness multiplier for the background of the Hold Combo popup.");
             DrawResetButton(cb_luma_global_settings.GameSettings.HUDBrightnessHoldComboBg, default_luma_global_game_settings.HUDBrightnessHoldComboBg, "HUDBrightnessHoldComboBg", runtime);
 
             if (ImGui::SliderFloat("HUD Brightness: PJD Logo", &cb_luma_global_settings.GameSettings.HUDBrightnessPJDLogo, 0.f, 1.f))
-               reshade::set_config_value(runtime, NAME, "HUDBrightnessPJDLogo", cb_luma_global_settings.GameSettings.HUDBrightnessPJDLogo);
+               UserConfigSet("HUDBrightnessPJDLogo", cb_luma_global_settings.GameSettings.HUDBrightnessPJDLogo);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Brightness multiplier for goofy Music Video logo top right.");
             DrawResetButton(cb_luma_global_settings.GameSettings.HUDBrightnessPJDLogo, default_luma_global_game_settings.HUDBrightnessPJDLogo, "HUDBrightnessPJDLogo", runtime);
          }
@@ -9510,12 +11055,12 @@ public:
          // ImGui::PopStyleColor();
          
          if (ImGui::Checkbox("Enabled", &XeGTAO::enabled))
-            reshade::set_config_value(runtime, NAME, XeGTAO::reshadesave_enabled, XeGTAO::enabled);
+            UserConfigSet(XeGTAO::reshadesave_enabled, XeGTAO::enabled);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Insert Intel's implementation of Ground Truth Ambient Occlusion (XeGTAO).\n\nDebuting in Call of Duty: Black Ops 3 (or Advanced Warfare?),\nit's a screen space AO solution estimating path tracing level quality at a fraction of the cost.\n\nHere, the pass is inserted before transparency rendering & post FX, so no overlapping like generic ReShade FX solutions.\n(Please report if otherwise, especially concerning mod support.)");
 
          if (ImGui::Checkbox("Disallow MegaMix", &XeGTAO::disallow_for_npr))
-            reshade::set_config_value(runtime, NAME, XeGTAO::reshadesave_disallow_for_npr, XeGTAO::disallow_for_npr);
+            UserConfigSet(XeGTAO::reshadesave_disallow_for_npr, XeGTAO::disallow_for_npr);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("When MegaMix NPR detected, this will not draw.\n\n(This doesn't discern the style of a scene, e.g. \"Two-Faced Lovers\".\nAll 3D is indiscriminately treated as an occluder.)");
          
@@ -9523,7 +11068,7 @@ public:
          DrawColoredSubHeader("Parameters");
          
          if (ImGui::SliderFloat("Final Power", &cb_luma_global_settings.GameSettings.XeGTAOFinalPower, 0.f, 2.f))
-            reshade::set_config_value(runtime, NAME, "XeGTAOFinalPower", cb_luma_global_settings.GameSettings.XeGTAOFinalPower);
+            UserConfigSet("XeGTAOFinalPower", cb_luma_global_settings.GameSettings.XeGTAOFinalPower);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Final power of the AO effect, after sample accumulation.\n\n(Increasing this will reveal noise, so you will probably need to increase quality.)");
          DrawResetButton(cb_luma_global_settings.GameSettings.XeGTAOFinalPower, default_luma_global_game_settings.XeGTAOFinalPower, "XeGTAOFinalPower", runtime);
          
@@ -9538,7 +11083,7 @@ public:
             ImGui::SliderInt("Denoise", &XeGTAO::denoise_count, 0, !ShaderDefineInfo::GetB(ShaderDefineInfo::XEGTAO_CHECKBOARD) ? 8 : 2, "%d");
             XeGTAO::denoise_count = max(XeGTAO::denoise_count, 0);
             if (ShaderDefineInfo::GetB(ShaderDefineInfo::XEGTAO_CHECKBOARD) && XeGTAO::denoise_count > 2) XeGTAO::denoise_count = 2;
-            if (XeGTAO::denoise_count != denoise_prev) reshade::set_config_value(runtime, NAME, XeGTAO::reshadesave_denoise, XeGTAO::denoise_count);
+            if (XeGTAO::denoise_count != denoise_prev) UserConfigSet(XeGTAO::reshadesave_denoise, XeGTAO::denoise_count);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
                ImGui::SetTooltip("After AO, do denoising passes to blur out noise while respecting edges.");
             DrawResetButton(XeGTAO::denoise_count, 3, XeGTAO::reshadesave_denoise, runtime);
@@ -9612,7 +11157,7 @@ public:
 
          // enabled checkbox
          if (ImGui::Checkbox("Full Resolution", &SSS::enabled))
-            reshade::set_config_value(runtime, NAME, SSS::reshadesave_enabled, SSS::enabled);
+            UserConfigSet(SSS::reshadesave_enabled, SSS::enabled);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Make the screen-space SSS algorithm full resolution, stopping its bottle neck on shadow maps."
                               "\n"
@@ -9620,13 +11165,13 @@ public:
          
          ImGui::BeginDisabled(!SSS::enabled);
          if (ImGui::SliderFloat("Eye Dodge", &cb_luma_global_settings.GameSettings.SSSEyeDodge, 0.f, 1.f))
-            reshade::set_config_value(runtime, NAME, "SSSEyeDodge", cb_luma_global_settings.GameSettings.SSSEyeDodge);
+            UserConfigSet("SSSEyeDodge", cb_luma_global_settings.GameSettings.SSSEyeDodge);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Reduce SSS for eyes to stop letting them look bloodshot.");
          DrawResetButton(cb_luma_global_settings.GameSettings.SSSEyeDodge, default_luma_global_game_settings.SSSEyeDodge, "SSSEyeDodge", runtime);
          ImGui::EndDisabled();
          
          if (ImGui::SliderFloat("Skin Specular", &cb_luma_global_settings.GameSettings.SkinSpecular, 0.f, 2.f))
-            reshade::set_config_value(runtime, NAME, "SkinSpecular", cb_luma_global_settings.GameSettings.SkinSpecular);
+            UserConfigSet("SkinSpecular", cb_luma_global_settings.GameSettings.SkinSpecular);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Specular intensity.");
          DrawResetButton(cb_luma_global_settings.GameSettings.SkinSpecular, default_luma_global_game_settings.SkinSpecular, "SkinSpecular", runtime);
 
@@ -9641,7 +11186,7 @@ public:
          if (UserSettingsMisc::imgui_show_advanced)
          {
             if (ImGui::SliderFloat("SSS Radius", &cb_luma_global_settings.GameSettings.SSSRadius, 0.5f, 1.5f))
-               reshade::set_config_value(runtime, NAME, "SSSRadius", cb_luma_global_settings.GameSettings.SSSRadius);
+               UserConfigSet("SSSRadius", cb_luma_global_settings.GameSettings.SSSRadius);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Radius / reach of the effect.");
             DrawResetButton(cb_luma_global_settings.GameSettings.SSSRadius, default_luma_global_game_settings.SSSRadius, "SSSRadius", runtime);
          }
@@ -9650,12 +11195,12 @@ public:
          DrawColoredSubHeader("MegaMix Contour: Added edges mimicking drawn art.");
          
          if (ImGui::SliderFloat("Strength", &cb_luma_global_settings.GameSettings.NPRContourStrength, 0.f, 2.f))
-            reshade::set_config_value(runtime, NAME, "NPRContourStrength", cb_luma_global_settings.GameSettings.NPRContourStrength);
+            UserConfigSet("NPRContourStrength", cb_luma_global_settings.GameSettings.NPRContourStrength);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Final multiplier on contour lines.");
          DrawResetButton(cb_luma_global_settings.GameSettings.NPRContourStrength, default_luma_global_game_settings.NPRContourStrength, "NPRContourStrength", runtime);
 
          if (ImGui::SliderFloat("Radius", &cb_luma_global_settings.GameSettings.NPRContourRadius, 0.f, 2.f))
-            reshade::set_config_value(runtime, NAME, "NPRContourRadius", cb_luma_global_settings.GameSettings.NPRContourRadius);
+            UserConfigSet("NPRContourRadius", cb_luma_global_settings.GameSettings.NPRContourRadius);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Edge search radius of the contour lines.");
          DrawResetButton(cb_luma_global_settings.GameSettings.NPRContourRadius, default_luma_global_game_settings.NPRContourRadius, "NPRContourRadius", runtime);
 
@@ -9710,12 +11255,12 @@ public:
             ImGui::EndDisabled();
          
             if (ImGui::SliderInt("World: Blur Mips", &ShadowMap::enabled_color_mips, 1, ShadowMap::Resources::color_aux_x_srvs.size()))
-               reshade::set_config_value(runtime, NAME, ShadowMap::reshadesave_enabled_color_mips, ShadowMap::enabled_color_mips);
+               UserConfigSet(ShadowMap::reshadesave_enabled_color_mips, ShadowMap::enabled_color_mips);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("(The raw texture is also duplicate for static world rendering.)\n\nOriginally, it skips down to 512x512 before a quick 4-tap box blur.\nHere, you can have an unbroken mip chain for higher quality softness.");
             DrawResetButton(ShadowMap::enabled_color_mips, ShadowMap::enabled_color_mips_def, ShadowMap::reshadesave_enabled_color_mips, runtime);
 
             if (ImGui::SliderInt("World: Blur Mips Skip", &ShadowMap::color_mips_skip, -1, ShadowMap::Resources::color_aux_x_srvs.size(), ShadowMap::color_mips_skip >= 0 ? "%d" : "Auto"))
-               reshade::set_config_value(runtime, NAME, ShadowMap::reshadesave_color_mips_skip, ShadowMap::color_mips_skip);
+               UserConfigSet(ShadowMap::reshadesave_color_mips_skip, ShadowMap::color_mips_skip);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("(The raw texture is also duplicate for static world rendering.)\n\nFor the first downsample (which is also final result), how many mips to skip?\nThis greatly improves performance later if world geometry is complex.");
             DrawResetButton(ShadowMap::color_mips_skip, ShadowMap::color_mips_skip_def, ShadowMap::reshadesave_color_mips_skip, runtime);
          }
@@ -9805,28 +11350,28 @@ public:
          if (UserSettingsMisc::imgui_show_advanced)
          {
             if (ImGui::SliderFloat("Strength: Level 0", &cb_luma_global_settings.GameSettings.BloomStrengths.x, 0.f, 2.f))
-               reshade::set_config_value(runtime, NAME, "BloomStrengthsX", cb_luma_global_settings.GameSettings.BloomStrengths.x);
+               UserConfigSet("BloomStrengthsX", cb_luma_global_settings.GameSettings.BloomStrengths.x);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Bloom Level 0 Strength: Tightest blur level/radius.");
             DrawResetButton(cb_luma_global_settings.GameSettings.BloomStrengths.x, default_luma_global_game_settings.BloomStrengths.x, "BloomStrengthsX", runtime);
             
             if (ImGui::SliderFloat("Strength: Level 1", &cb_luma_global_settings.GameSettings.BloomStrengths.y, 0.f, 2.f))
-               reshade::set_config_value(runtime, NAME, "BloomStrengthsY", cb_luma_global_settings.GameSettings.BloomStrengths.y);
+               UserConfigSet("BloomStrengthsY", cb_luma_global_settings.GameSettings.BloomStrengths.y);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Bloom Level 1 Strength: Medium blur level/radius.");
             DrawResetButton(cb_luma_global_settings.GameSettings.BloomStrengths.y, default_luma_global_game_settings.BloomStrengths.y, "BloomStrengthsY", runtime);
             
             if (ImGui::SliderFloat("Strength: Level 2", &cb_luma_global_settings.GameSettings.BloomStrengths.z, 0.f, 2.f))
-               reshade::set_config_value(runtime, NAME, "BloomStrengthsZ", cb_luma_global_settings.GameSettings.BloomStrengths.z);
+               UserConfigSet("BloomStrengthsZ", cb_luma_global_settings.GameSettings.BloomStrengths.z);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Bloom Level 2 Strength: Wide blur level/radius.");
             DrawResetButton(cb_luma_global_settings.GameSettings.BloomStrengths.z, default_luma_global_game_settings.BloomStrengths.z, "BloomStrengthsZ", runtime);
             
             if (ImGui::SliderFloat("Strength: Level 3", &cb_luma_global_settings.GameSettings.BloomStrengths.w, 0.f, 2.f))
-               reshade::set_config_value(runtime, NAME, "BloomStrengthsW", cb_luma_global_settings.GameSettings.BloomStrengths.w);
+               UserConfigSet("BloomStrengthsW", cb_luma_global_settings.GameSettings.BloomStrengths.w);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Bloom Level 3 Strength: Widest blur level/radius.");
             DrawResetButton(cb_luma_global_settings.GameSettings.BloomStrengths.w, default_luma_global_game_settings.BloomStrengths.w, "BloomStrengthsW", runtime);
          }
          
          if (ImGui::SliderFloat("Strength: Final", &cb_luma_global_settings.GameSettings.BloomStrength, 0.f, 2.f))
-            reshade::set_config_value(runtime, NAME, "BloomStrength", cb_luma_global_settings.GameSettings.BloomStrength);
+            UserConfigSet("BloomStrength", cb_luma_global_settings.GameSettings.BloomStrength);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Bloom final multiplier.");
          DrawResetButton(cb_luma_global_settings.GameSettings.BloomStrength, default_luma_global_game_settings.BloomStrength, "BloomStrength", runtime);
 
@@ -9850,7 +11395,7 @@ public:
 
          if (ImGui::Checkbox("Enable", &Bloom::enabled))
          {
-            reshade::set_config_value(runtime, NAME, Bloom::reshadesave_enabled, Bloom::enabled);
+            UserConfigSet(Bloom::reshadesave_enabled, Bloom::enabled);
             if (!Bloom::enabled) Bloom::HardReset();
          }
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Reduce flickering and blockiness by using high quality gaussian blurring to downsample with an unbroken chain of mipmaps."
@@ -9863,7 +11408,7 @@ public:
             if (!Bloom::enabled) ImGui::BeginDisabled();
             {
                if (ImGui::SliderFloat("Blur Softness Initial", &Bloom::sigma, 0.1f, 1.f))
-                  reshade::set_config_value(runtime, NAME, Bloom::reshadesave_sigma, Bloom::sigma);
+                  UserConfigSet(Bloom::reshadesave_sigma, Bloom::sigma);
                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Initial sigma for gaussian blur, where higher means wider radius."
                                                                                                 "\n"
                                                                                                 "\nIncreasing will suppress tiny highlights that cause bloom flickering,"
@@ -9871,13 +11416,13 @@ public:
                DrawResetButton(Bloom::sigma, Bloom::sigma_def, Bloom::reshadesave_sigma, runtime);
 
                if (ImGui::SliderFloat("Blur Softness Increase", &Bloom::sigma_increase, 0.f, 1.f))
-                  reshade::set_config_value(runtime, NAME, Bloom::reshadesave_sigma_increase, Bloom::sigma_increase);
+                  UserConfigSet(Bloom::reshadesave_sigma_increase, Bloom::sigma_increase);
                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Additional sigma increase per deeper mipmap level."
                                                                                                 "\nToo low and blockiness will reappear.");
                DrawResetButton(Bloom::sigma_increase, Bloom::sigma_increase_def, Bloom::reshadesave_sigma_increase, runtime);
 
                if (ImGui::Checkbox("Combine Using Highest Mip", &Bloom::use_highest_mip))
-                  reshade::set_config_value(runtime, NAME, Bloom::reshadesave_use_highest_mip, Bloom::use_highest_mip);
+                  UserConfigSet(Bloom::reshadesave_use_highest_mip, Bloom::use_highest_mip);
                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Prefer highest available mipmap level for final bloom combined output."
                                                                                                 "\n(There should be no difference besides worse performance if on.)");
                DrawResetButton(Bloom::use_highest_mip, Bloom::use_highest_mip_def, Bloom::reshadesave_use_highest_mip, runtime);
@@ -9924,7 +11469,7 @@ public:
          auto curr = static_cast<int>(AntiAliasing::enabled);
          if (ImGui::Combo("Mode", &curr, "(Weak) MLAA\0Disallow\0(Strong) DLAA (Recommended for SSAA)\0(Balanced) SMAA (Recommended for Native)\0"))
          {
-            reshade::set_config_value(runtime, NAME, AntiAliasing::reshadesave_enabled, curr);
+            UserConfigSet(AntiAliasing::reshadesave_enabled, curr);
             AntiAliasing::enabled = static_cast<AntiAliasing::Enabled>(curr);
          }
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Options for Anti-Aliasing."
@@ -9959,7 +11504,7 @@ public:
             static bool override_ssaa_prev = SSAA::override_ssaa;
             
             if (ImGui::Checkbox("Enable", &SSAA::override_ssaa))
-               reshade::set_config_value(runtime, NAME, SSAA::reshadesave_override_ssaa, SSAA::override_ssaa);
+               UserConfigSet(SSAA::reshadesave_override_ssaa, SSAA::override_ssaa);
             
             if (override_ssaa_prev != SSAA::override_ssaa)
             {
@@ -9970,7 +11515,10 @@ public:
          }
          else
          {
-            if (!Installation::DLLs::SSAAEnabled && ImGui::Button("Download SSAA Enabled by korenkonder")) OpenURL("https://github.com/korenkonder/MMPlusMods/releases#release-SSAAEnable-1.03");
+            if (!Installation::DLLs::SSAAEnabled)
+            {
+               if (ImGui::Button("Download SSAA Enabled by korenkonder")) OpenURL("https://github.com/korenkonder/MMPlusMods/releases#release-SSAAEnable-1.03");
+            }
             else
             {
                ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1.f));
@@ -10009,7 +11557,7 @@ public:
          if (ImGui::Combo("Jitter", &jitter_mode_curr, "Off\0SMAA T2X (useless rn)\0Halton: 8 Phases (useless rn)\0Halton: 64 Phases\0"))
          {
             Camera::Jitter::mode = static_cast<Camera::Jitter::Mode>(jitter_mode_curr);
-            reshade::set_config_value(runtime, NAME, Camera::Jitter::reshadesave_mode, jitter_mode_curr);
+            UserConfigSet(Camera::Jitter::reshadesave_mode, jitter_mode_curr);
          }
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Hacks camera transformation matrix calculation (projection * view * world) to add NDC offset."
                                                                                           "\n"
@@ -10021,7 +11569,7 @@ public:
                                                                                           "\nDeterministic sequence of evenly spaced out points, full pixel extent.");
          if (ImGui::Checkbox("Only Jitter To Accumulate While Paused", &Camera::Jitter::only_while_paused))
          {
-            reshade::set_config_value(runtime, NAME, Camera::Jitter::reshadesave_only_while_paused, Camera::Jitter::only_while_paused);
+            UserConfigSet(Camera::Jitter::reshadesave_only_while_paused, Camera::Jitter::only_while_paused);
             ShaderDefineInfo::Set(ShaderDefineInfo::CUSTOM_PS4BLUR_1, Camera::Jitter::only_while_paused ? 4 : 0);
          }
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Only jitter when the game is paused to accumulate a high quality screenshot."
@@ -10084,7 +11632,7 @@ public:
          auto curr = static_cast<int>(DepthOfField::enabled);
          if (ImGui::Combo("Mode", &curr, "Vanilla\0Disallow\0Enhanced\0"))
          {
-            reshade::set_config_value(runtime, NAME, DepthOfField::reshadesave_enabled, curr);
+            UserConfigSet(DepthOfField::reshadesave_enabled, curr);
             DepthOfField::enabled = static_cast<DepthOfField::Enabled>(curr);
          }
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Options for Depth of Field."
@@ -10124,7 +11672,7 @@ public:
          DrawColoredSubHeader("Renders the scene again at the reflection angle/point for planar reflections.");
 
          if (ImGui::Checkbox("Enable", &DuplicateWorldReflections::enabled))
-            reshade::set_config_value(runtime, NAME, DuplicateWorldReflections::reshadesave_enabled, DuplicateWorldReflections::enabled);
+            UserConfigSet(DuplicateWorldReflections::reshadesave_enabled, DuplicateWorldReflections::enabled);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Hijack rendering to enable settings below.\nEven if set at the original 512x256, this improves with gaussian blurring.");
 
          ImGui::BeginDisabled(!DuplicateWorldReflections::enabled);
@@ -10158,14 +11706,14 @@ public:
                desired_resolution.x = max(16, desired_resolution.x);
                desired_resolution.y = max(16, desired_resolution.y);
                DuplicateWorldReflections::desired_resolution = uint2(desired_resolution.x, desired_resolution.y);
-               reshade::set_config_value(runtime, NAME, DuplicateWorldReflections::reshadesave_desired_resolution_x, DuplicateWorldReflections::desired_resolution.x);
-               reshade::set_config_value(runtime, NAME, DuplicateWorldReflections::reshadesave_desired_resolution_y, DuplicateWorldReflections::desired_resolution.y);
+               UserConfigSet(DuplicateWorldReflections::reshadesave_desired_resolution_x, DuplicateWorldReflections::desired_resolution.x);
+               UserConfigSet(DuplicateWorldReflections::reshadesave_desired_resolution_y, DuplicateWorldReflections::desired_resolution.y);
             }
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("New resolution for reflections.\n(The original is 512x256.)");
 
             // DuplicateWorldReflections::desired_msaa
             if (ImGui::Combo("MSAA", &DuplicateWorldReflections::desired_msaa, "Off\0002x\0004x\0008x\00016x (GPU will probably reject.)\0"))
-               reshade::set_config_value(runtime, NAME, DuplicateWorldReflections::reshadesave_desired_msaa, DuplicateWorldReflections::desired_msaa);
+               UserConfigSet(DuplicateWorldReflections::reshadesave_desired_msaa, DuplicateWorldReflections::desired_msaa);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Multisample Anti-Aliasing for reflections render target.");
             DrawResetButton(DuplicateWorldReflections::desired_msaa, DuplicateWorldReflections::desired_msaa_def, DuplicateWorldReflections::reshadesave_desired_msaa, runtime);
             
@@ -10173,7 +11721,7 @@ public:
             {
                // mips
                if (ImGui::SliderInt("Blur Mips", &DuplicateWorldReflections::blur_mips, 1, DuplicateWorldReflections::Resources::srvs_x.size()))
-                  reshade::set_config_value(runtime, NAME, DuplicateWorldReflections::reshadesave_blur_mips, DuplicateWorldReflections::blur_mips);
+                  UserConfigSet(DuplicateWorldReflections::reshadesave_blur_mips, DuplicateWorldReflections::blur_mips);
                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The number of mips in the chain used to blur.\n(The original is a quick 4-tap box blur at 512x256.)");
                DrawResetButton(DuplicateWorldReflections::blur_mips, DuplicateWorldReflections::blur_mips_def, DuplicateWorldReflections::reshadesave_blur_mips, runtime);
 
@@ -10188,7 +11736,7 @@ public:
          ImGui::PushID("###DuplicateWorldReflectionsXSongPack");
          DrawColoredSubHeader("X Song Pack: \"reflect_full\"");
          if (ImGui::Checkbox("Override", &DuplicateWorldReflections::override_full_resolution))
-            reshade::set_config_value(runtime, NAME, DuplicateWorldReflections::reshadesave_override_full_resolution, DuplicateWorldReflections::override_full_resolution);
+            UserConfigSet(DuplicateWorldReflections::reshadesave_override_full_resolution, DuplicateWorldReflections::override_full_resolution);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Allow override even for the full resolution path.\n\nConsider using this at low resolution over turning reflect_full off as it usually skips all reflections!\n\n(This also skips its Depth of Field, which is an unnoticeable waste.)");
          DrawResetButton(DuplicateWorldReflections::override_full_resolution, DuplicateWorldReflections::override_full_resolution_def, DuplicateWorldReflections::reshadesave_override_full_resolution, runtime);
          {
@@ -10203,7 +11751,7 @@ public:
                {
                   path = Installation::GetModulePath(hModule);
                   path.append("config.toml");
-                  reshade::log::message(reshade::log::level::info, std::format("XSongPack.dll config.toml path: {}", path.string().c_str()).c_str());
+                  LogMessage(3, std::format("XSongPack.dll config.toml path: {}", path.string().c_str()).c_str());
                   auto config = Installation::ReadConfigToml(path);
                   if (config.contains("reflect_full"))
                   {
@@ -10216,7 +11764,7 @@ public:
             if (!path.empty())
             {
                ImGui::PushStyleColor(ImGuiCol_Text, enabled ? ImVec4(0.4f, 1.f, 0.4f, 1.f) : ImVec4(1.f, 0.5f, 0.5f, 1.f));
-               ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("reflect_full: %s", std::to_string(enabled));
+               ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("reflect_full: %s", enabled ? "true" : "false");
                ImGui::PopStyleColor();
                ImGui::SameLine(); if (ImGui::Button("Open config.toml")) OpenFilePath(path.string().c_str());
             }
@@ -10267,7 +11815,7 @@ public:
          DrawColoredSubHeader("A separate pass for many accurate spotlights.");
 
          if (ImGui::Checkbox("Full Color Resolution & 2x Shadow Map Resolution", &SpotLightShadows::enabled))
-            reshade::set_config_value(runtime, NAME, SpotLightShadows::reshadesave_enabled, SpotLightShadows::enabled);
+            UserConfigSet(SpotLightShadows::reshadesave_enabled, SpotLightShadows::enabled);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Make the spotlights lighting pass resolve to a full resolution color buffer.");
 
          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1.f));
@@ -10287,7 +11835,7 @@ public:
          auto curr = static_cast<int>(PictureInPicture::enabled);
          if (ImGui::Combo("Mode", &curr, "Off\0Full\0Half\0Quarter\0Eighth\0Sixteenth\0"))
          {
-            reshade::set_config_value(runtime, NAME, PictureInPicture::reshadesave_enabled, curr);
+            UserConfigSet(PictureInPicture::reshadesave_enabled, curr);
             PictureInPicture::enabled = static_cast<PictureInPicture::Enabled>(curr);
          }
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The replacement texture's resolution, based on output.");
@@ -10322,7 +11870,7 @@ public:
             ImGui::BeginDisabled(!(d == 1 || d == 3));
             {
                if (ImGui::SliderFloat("Blend Ratio", &cb_luma_global_settings.GameSettings.FrameBlendRatio, 0.f, d != 3 ? 0.5f : 0.9f))
-                  reshade::set_config_value(runtime, NAME, "FrameBlendRatio", cb_luma_global_settings.GameSettings.FrameBlendRatio);
+                  UserConfigSet("FrameBlendRatio", cb_luma_global_settings.GameSettings.FrameBlendRatio);
                if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The percentage of the previous frame to blend into the current."
                                                                                                 "\n"
                                                                                                 "\n(This should be set by the PV, usually around 0.25-0.5,"
@@ -10348,7 +11896,7 @@ public:
          
          if (ImGui::SliderInt("Rate", &AutoExposureFix::fps_limit, 0, 60, AutoExposureFix::fps_limit > 0 ? "%d FPS" : "No Limit"))
          {
-            reshade::set_config_value(runtime, NAME, AutoExposureFix::reshadesave, AutoExposureFix::fps_limit);
+            UserConfigSet(AutoExposureFix::reshadesave, AutoExposureFix::fps_limit);
             AutoExposureFix::OnUserSettingsChange();
          }
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Auto-Exposure history (32px ring buffer) is done per-frame.\nOn high FPS, this causes rapid exposure changes as older history is rapidly overriden.\n\nThis feature will limit Auto-Exposure rate,\nwhile allowing camera cuts to clear history.");
@@ -10374,8 +11922,47 @@ public:
                                                                                                                                                                                  "\n[Enhanced Faithful]"
                                                                                                                                                                                  "\nMore stringent to shift like original.");
          ImGui::EndDisabled();
-
+         
          if (is_sdr) ShaderDefineInfo::UIToggleCheckmark(ShaderDefineInfo::CUSTOM_HDRTONEMAPONSDR, "Allow Use In SDR", "Use the new tonemap also in SDR.", false);
+
+         ImGui::NewLine();
+         DrawColoredSubHeader("YCbCr Luminance & Saturation Curve Look Up Table (LUT)");
+
+         auto rm = MemoryHack::ptr_RenderManagerLite(); ASSERT_MSG(rm, "LUTBiasCache: RenderManagerLite is null");
+         auto r = rm->render; ASSERT(r);
+         auto d = r->data; ASSERT(d);
+         
+         if (ImGui::SliderFloat("Saturation Power", &LUTBiasCached::saturate_power, 0.f, 3.f))
+         {
+            UserConfigSet(LUTBiasCached::reshadesave_saturate_power, LUTBiasCached::saturate_power);
+            LUTBiasCached::ForceDirty();
+         }
+         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Multiplier, increase to widen the saturation skewed bell curve / band pass filter, reducing blowout.");
+         DrawResetButton(LUTBiasCached::saturate_power, LUTBiasCached::saturate_power_def, LUTBiasCached::reshadesave_saturate_power, runtime);
+
+         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1.f));
+         if (!is_sdr) ImGui::BulletText("Increases with HDR stops.");
+         ImGui::PopStyleColor();
+
+         #if DEVELOPMENT
+            ImGui::Checkbox("Bypass", &LUTBiasCached::bypass); ImGui::SameLine();
+            if (ImGui::Button("Force Update")) LUTBiasCached::ForceDirty();
+         #endif
+         
+         if (ImGui::Button("Graph of Curve (Desmos)")) OpenURL("https://www.desmos.com/calculator/u3bhz0bn62");
+
+         if (UserSettingsMisc::imgui_show_advanced)
+         {
+            ImGui::NewLine();
+            DrawColoredSubHeader("Debug");
+
+            ImGui::InputInt("rndr::Render->tone_map", &r->tone_map);
+            ImGui::InputFloat("rndr::Render->gamma", &r->gamma);
+            ImGui::InputFloat("rndr::Render->gamma_rate", &r->gamma_rate);
+            ImGui::InputFloat("rndr::Render::Data->lut_scale", &d->lut_scale);
+            ImGui::InputInt("rndr::Render->saturate_power", &r->saturate_power);
+            ImGui::InputFloat("rndr::Render->saturate_coeff", &r->saturate_coeff[r->saturate_select]);
+         }
       }
       ImGui::PopID();
       
@@ -10394,7 +11981,7 @@ public:
          else
          {
             if (ImGui::SliderFloat("Strength", &cb_luma_global_settings.GameSettings.RCAS, 0.f, 1.f))
-               reshade::set_config_value(runtime, NAME, "RCAS", cb_luma_global_settings.GameSettings.RCAS);
+               UserConfigSet("RCAS", cb_luma_global_settings.GameSettings.RCAS);
             DrawResetButton(cb_luma_global_settings.GameSettings.RCAS, default_luma_global_game_settings.RCAS, "RCAS", runtime);
          }
 
@@ -10420,7 +12007,7 @@ public:
          DrawColoredSubHeader("Allow UI to draw?");
          
          if (ImGui::Checkbox("Draw UI", &UserSettingsMisc::is_draw_game_ui))
-            reshade::set_config_value(runtime, NAME, "IsUI", UserSettingsMisc::is_draw_game_ui);
+            UserConfigSet("IsUI", UserSettingsMisc::is_draw_game_ui);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Toggle UI.\nIf off, will discard all UI sprite shaders after scene rendering.");
          DrawResetButton(UserSettingsMisc::is_draw_game_ui, true, "IsUI", runtime);
@@ -10428,7 +12015,7 @@ public:
          int draw_game_ui_text_int = UserSettingsMisc::draw_game_ui_text;
          if (ImGui::Combo("Draw UI Text", &draw_game_ui_text_int, "Off\0On\0On (if not paused in PV)\0"))
          {
-            reshade::set_config_value(runtime, NAME, "IsUIText", draw_game_ui_text_int);
+            UserConfigSet("IsUIText", draw_game_ui_text_int);
             UserSettingsMisc::draw_game_ui_text = draw_game_ui_text_int;
          }
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
@@ -10438,7 +12025,7 @@ public:
 
          ImGui::BeginDisabled(ShaderDefineInfo::GetB(ShaderDefineInfo::CUSTOM_SEPARABLEUI));
          if (ImGui::Checkbox("Skip Until UI", &UserSettingsMisc::is_skip_until_ui))
-            reshade::set_config_value(runtime, NAME, "IsSkipUntilUI", UserSettingsMisc::is_skip_until_ui);
+            UserConfigSet("IsSkipUntilUI", UserSettingsMisc::is_skip_until_ui);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Skip all rendering until the first UI draw.");
          DrawResetButton(UserSettingsMisc::is_skip_until_ui, false, "IsSkipUntilUI", runtime);
@@ -10451,7 +12038,7 @@ public:
 
          ImGui::BeginDisabled(!is_sepui);
          if (ImGui::SliderFloat("Transparency", &cb_luma_global_settings.GameSettings.UITransparency, 0.f, 1.f))
-            reshade::set_config_value(runtime, NAME, "UITransparency", cb_luma_global_settings.GameSettings.UITransparency);
+            UserConfigSet("UITransparency", cb_luma_global_settings.GameSettings.UITransparency);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("UI transparency multiplier.\n(Idk, this feature is dumb and will prob get removed.)");
          DrawResetButton(cb_luma_global_settings.GameSettings.UITransparency, default_luma_global_game_settings.UITransparency, "UITransparency", runtime);
          ImGui::EndDisabled();
@@ -10476,48 +12063,22 @@ public:
       // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
       
       if (UserSettingsMisc::imgui_show_advanced) ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
-      
-      // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
-
-      ImGui::PushID("###LUTBlowoutReduction");
-      if (UserSettingsMisc::imgui_show_advanced && (!is_sdr || ShaderDefineInfo::CUSTOM_HDRTONEMAPONSDR) && DrawCollapsingHeaderEnabledColored("LUT Blowout Reduction", ShaderDefineInfo::GetB(ShaderDefineInfo::CUSTOM_LUT_BLOWOUT_GAUSSIAN)))
-      {
-         DrawColoredSubHeader("Regain chrominance for HDR highlights by creating bias on blowout curve via gaussian weighted sampling.");
-         
-         is_disabled = !ShaderDefineInfo::UIToggleCheckmark(ShaderDefineInfo::CUSTOM_LUT_BLOWOUT_GAUSSIAN, "Enabled", "Sample the YCbCr LUT in charged of causing blowout with a gaussian blur,\nbiased towards higher chrominance, helping reduce steep chrominance falloff for HDR's additional stops.");
-         if (is_disabled) ImGui::BeginDisabled();
-         {
-            ShaderDefineInfo::UIToggleCheckmark(ShaderDefineInfo::CUSTOM_LUT_BLOWOUT_GAUSSIAN_STOPS, "Respond to HDR Stops", "Increases step size as HDR stops increases.");
-            
-            if (ImGui::SliderFloat("Step", &cb_luma_global_settings.GameSettings.LUTGaussianBlurStep, 1.f, 80.f, "%.1f"))
-               reshade::set_config_value(runtime, NAME, "LUTGaussianBlurStep", cb_luma_global_settings.GameSettings.LUTGaussianBlurStep);
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The step size for the gaussian blur when sampling the LUT for blowout reduction.\nHigher values will be recover and smooth out chrominance falloff.");
-            DrawResetButton(cb_luma_global_settings.GameSettings.LUTGaussianBlurStep, default_luma_global_game_settings.LUTGaussianBlurStep, "LUTGaussianBlurStep", runtime);
-            
-            if (ImGui::SliderFloat("Bias", &cb_luma_global_settings.GameSettings.LUTGaussianBlurBias, 0.f, 10.f, "%.4f"))
-               reshade::set_config_value(runtime, NAME, "LUTGaussianBlurBias", cb_luma_global_settings.GameSettings.LUTGaussianBlurBias);
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The bias for the gaussian blur when sampling the LUT for blowout reduction.\nHigher values will bias the sampling towards higher chrominance, which recovers chrominance.");
-            DrawResetButton(cb_luma_global_settings.GameSettings.LUTGaussianBlurBias, default_luma_global_game_settings.LUTGaussianBlurBias, "LUTGaussianBlurBias", runtime); 
-         }
-         if (is_disabled) ImGui::EndDisabled();
-      }
-      ImGui::PopID();
 
       // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
 
       //HDR Tonemapper Settings
-      if (UserSettingsMisc::imgui_show_advanced && (!is_sdr || ShaderDefineInfo::CUSTOM_HDRTONEMAPONSDR) && ImGui::CollapsingHeader("Tonemapper Advanced"))
+      if (UserSettingsMisc::imgui_show_advanced && (!is_sdr || ShaderDefineInfo::GetB(ShaderDefineInfo::CUSTOM_HDRTONEMAPONSDR)) && ImGui::CollapsingHeader("Tonemapper Advanced"))
       {
          DrawColoredSubHeader("Controls how colors are compressed down to fit display.");
 
+         if (!is_sdr)
          {
             if (ImGui::SliderFloat("Tonemapper Expected Max", &CachedCB::white_clip, 0.0001f, 0.2f, "%.4f"))
-               reshade::set_config_value(runtime, NAME, "TonemapperMaxExpected", CachedCB::white_clip);
+               UserConfigSet("TonemapperMaxExpected", CachedCB::white_clip);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Reduce to cause white clipping.");
             DrawResetButton(CachedCB::white_clip, CachedCB::white_clip_def, "TonemapperMaxExpected", runtime);
          }
-
-         // is_disabled = tonemap_def == 0;
+         
          {
             ShaderDefineInfo::UIDropDown(ShaderDefineInfo::CUSTOM_TONEMAP_SCALING, "Tonemapper Scaling",
                { "Luminance (Natural / Vanilla)", "Max Channel (Unnatural Saturation Preserve?)" },
@@ -10526,13 +12087,13 @@ public:
 
          {
             //CUSTOM_PCC_QUALITY
-            bool def = ShaderDefineInfo::UIDropDown(ShaderDefineInfo::CUSTOM_PCC_QUALITY, "Per-Channel Blowout: Quality", { "Normal (Luminance Revert)", "High (UCS Blend)" }, "Low simply reverts luminance to maintain hue/chrominance change.\nHigh will use UCS to blend to new hue/chrominance.");
+            bool def = ShaderDefineInfo::UIDropDown(ShaderDefineInfo::CUSTOM_PCC_QUALITY, "Per-Channel Blowout: Quality", { "Normal (Luminance Revert)", "High (UCS Blend) (NOT WORTH!)" }, "Low simply reverts luminance to maintain hue/chrominance change.\nHigh will use UCS to blend to new hue/chrominance.");
          }
 
          //CUSTOM_PERCHANNELLUMAEMULATE
          {
             if (ImGui::SliderFloat("Per-Channel Luminance Reduction: Strength", &cb_luma_global_settings.GameSettings.PerChannelLuminanceReductionEmulateStrength, 0.f, 1.f, "%.4f"))
-               reshade::set_config_value(runtime, NAME, "PerChannelLuminanceReductionEmulateStrength", cb_luma_global_settings.GameSettings.PerChannelLuminanceReductionEmulateStrength);
+               UserConfigSet("PerChannelLuminanceReductionEmulateStrength", cb_luma_global_settings.GameSettings.PerChannelLuminanceReductionEmulateStrength);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Emulate the luminance loss from LDR per-channel tonemapping on bright single channel colors.");
             DrawResetButton(cb_luma_global_settings.GameSettings.PerChannelLuminanceReductionEmulateStrength, default_luma_global_game_settings.PerChannelLuminanceReductionEmulateStrength, "PerChannelLuminanceReductionEmulateStrength", runtime);
 
@@ -10545,10 +12106,12 @@ public:
                { "Unclamped (Up to Display)", "Per-Channel Clamp (Blows Out / Vanilla)", "Max Channel Clamp (Unnatural Saturation Preserve?)" },
                "How should overshoots from HDR tonemap be handled.");
          }
-
-         ShaderDefineInfo::UIDropDown(ShaderDefineInfo::CUSTOM_CLAMP_PEAK, "Output Clamp Peak",
-            { "Unclamped (Up to Display)", "Per-Channel Clamp (Blows Out / Vanilla)", "Max Channel Clamp (Unnatural Saturation Preserve?)", "Per-Channel Rolloff Slightly Above Peak (Blows Out / Vanilla+)" },
-            "Clamp of the very final output color to display.");
+         
+         {
+            ShaderDefineInfo::UIDropDown(ShaderDefineInfo::CUSTOM_CLAMP_PEAK, "Output Clamp Peak",
+              { "Unclamped (Up to Display)", "Per-Channel Clamp (Blows Out / Vanilla)", "Max Channel Clamp (Unnatural Saturation Preserve?)", "Per-Channel Rolloff Slightly Above Peak (Blows Out / Vanilla+)" },
+              "Clamp of the very final output color to display.");
+         }
       }
       
       // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
@@ -10565,12 +12128,12 @@ public:
          if (is_disabled) ImGui::BeginDisabled();
          {
             if (ImGui::SliderFloat("Fake BT2020: Chrominance", &cb_luma_global_settings.GameSettings.FakeBT2020Chroma, 0.f, 1.f, "%.4f"))
-               reshade::set_config_value(runtime, NAME, "FakeBT2020Chroma", cb_luma_global_settings.GameSettings.FakeBT2020Chroma);
+               UserConfigSet("FakeBT2020Chroma", cb_luma_global_settings.GameSettings.FakeBT2020Chroma);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("A gamma utilizing gamut expansion.\nThis is the amount of chrominance/saturation boost.");
             DrawResetButton(cb_luma_global_settings.GameSettings.FakeBT2020Chroma, default_luma_global_game_settings.FakeBT2020Chroma, "FakeBT2020Chroma", runtime);
 
             if (ImGui::SliderFloat("Fake BT2020: Luminance", &cb_luma_global_settings.GameSettings.FakeBT2020Luma, 0.f, 1.f, "%.4f"))
-               reshade::set_config_value(runtime, NAME, "FakeBT2020Luma", cb_luma_global_settings.GameSettings.FakeBT2020Luma);
+               UserConfigSet("FakeBT2020Luma", cb_luma_global_settings.GameSettings.FakeBT2020Luma);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("A gamma utilizing gamut expansion.\nExpansion darkens/deepens color, and this is the amount.");
             DrawResetButton(cb_luma_global_settings.GameSettings.FakeBT2020Luma, default_luma_global_game_settings.FakeBT2020Luma, "FakeBT2020Luma", runtime);
          }
@@ -10588,32 +12151,32 @@ public:
          if (is_disabled) ImGui::BeginDisabled(); 
          {
             if (ImGui::SliderFloat("Color Grading: Contrast", &cb_luma_global_settings.GameSettings.CGContrast, 0.f, 2.f, "%.4f"))
-               reshade::set_config_value(runtime, NAME, "CGContrast", cb_luma_global_settings.GameSettings.CGContrast);
+               UserConfigSet("CGContrast", cb_luma_global_settings.GameSettings.CGContrast);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("RenoDX power based contrast.");
             DrawResetButton(cb_luma_global_settings.GameSettings.CGContrast, default_luma_global_game_settings.CGContrast, "CGContrast", runtime);
          
             if (ImGui::SliderFloat("Color Grading: Contrast Mid Gray", &cb_luma_global_settings.GameSettings.CGContrastMidGray, 0.f, 500.f))
-               reshade::set_config_value(runtime, NAME, "CGContrastMidGray", cb_luma_global_settings.GameSettings.CGContrastMidGray);
+               UserConfigSet("CGContrastMidGray", cb_luma_global_settings.GameSettings.CGContrastMidGray);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Contrast's mid gray value to stretch in/out luminance.");
             DrawResetButton(cb_luma_global_settings.GameSettings.CGContrastMidGray, default_luma_global_game_settings.CGContrastMidGray, "CGContrastMidGray", runtime);
          
             if (ImGui::SliderFloat("Color Grading: Highlights", &cb_luma_global_settings.GameSettings.CGHighlightsStrength, 0.f, 2.f))
-               reshade::set_config_value(runtime, NAME, "CGHighlightsStrength", cb_luma_global_settings.GameSettings.CGHighlightsStrength);
+               UserConfigSet("CGHighlightsStrength", cb_luma_global_settings.GameSettings.CGHighlightsStrength);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("RenoDX highlights boost/compress.");
             DrawResetButton(cb_luma_global_settings.GameSettings.CGHighlightsStrength, default_luma_global_game_settings.CGHighlightsStrength, "CGHighlightsStrength", runtime);
          
             if (ImGui::SliderFloat("Color Grading: Highlights Mid Gray", &cb_luma_global_settings.GameSettings.CGHighlightsMidGray, 0.f, 500.f))
-               reshade::set_config_value(runtime, NAME, "CGHighlightsMidGray", cb_luma_global_settings.GameSettings.CGHighlightsMidGray);
+               UserConfigSet("CGHighlightsMidGray", cb_luma_global_settings.GameSettings.CGHighlightsMidGray);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Highlights mid gray / threshold value to manipulate luminance around.");
             DrawResetButton(cb_luma_global_settings.GameSettings.CGHighlightsMidGray, default_luma_global_game_settings.CGHighlightsMidGray, "CGHighlightsMidGray", runtime);
      
             if (ImGui::SliderFloat("Color Grading: Shadows", &cb_luma_global_settings.GameSettings.CGShadowsStrength, 0.f, 2.f))
-               reshade::set_config_value(runtime, NAME, "CGShadowsStrength", cb_luma_global_settings.GameSettings.CGShadowsStrength);
+               UserConfigSet("CGShadowsStrength", cb_luma_global_settings.GameSettings.CGShadowsStrength);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("RenoDX shadows boost/compress.");
             DrawResetButton(cb_luma_global_settings.GameSettings.CGShadowsStrength, default_luma_global_game_settings.CGShadowsStrength, "CGShadowsStrength", runtime);
          
             if (ImGui::SliderFloat("Color Grading: Shadows Mid Gray", &cb_luma_global_settings.GameSettings.CGShadowsMidGray, 0.f, 500.f))
-               reshade::set_config_value(runtime, NAME, "CGShadowsMidGray", cb_luma_global_settings.GameSettings.CGShadowsMidGray);
+               UserConfigSet("CGShadowsMidGray", cb_luma_global_settings.GameSettings.CGShadowsMidGray);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Shadows mid gray / threshold value to manipulate luminance around.");
             DrawResetButton(cb_luma_global_settings.GameSettings.CGShadowsMidGray, default_luma_global_game_settings.CGShadowsMidGray, "CGShadowsMidGray", runtime);
          }
@@ -10627,7 +12190,7 @@ public:
          is_disabled = cg_def_sat == 0;
          if (is_disabled) ImGui::BeginDisabled(); 
          if (ImGui::SliderFloat("Color Grading: Saturation", &cb_luma_global_settings.GameSettings.CGSaturation, 0.f, 2.f, "%.4f"))
-            reshade::set_config_value(runtime, NAME, "CGSaturation", cb_luma_global_settings.GameSettings.CGSaturation);
+            UserConfigSet("CGSaturation", cb_luma_global_settings.GameSettings.CGSaturation);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Global multiplier for chrominance/saturation.");
          DrawResetButton(cb_luma_global_settings.GameSettings.CGSaturation, default_luma_global_game_settings.CGSaturation, "CGSaturation", runtime);
          if (is_disabled) ImGui::EndDisabled();
@@ -10646,7 +12209,7 @@ public:
          if (is_disabled) ImGui::BeginDisabled(); 
          {
             if (ImGui::SliderFloat("Upscale FMV: Shoulder Power", &cb_luma_global_settings.GameSettings.UpscaleMovPumboPow, 0.f, 5.f))
-               reshade::set_config_value(runtime, NAME, "UpscaleMovPumboPow", cb_luma_global_settings.GameSettings.UpscaleMovPumboPow);
+               UserConfigSet("UpscaleMovPumboPow", cb_luma_global_settings.GameSettings.UpscaleMovPumboPow);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("FMV PumboAutoHDR shoulder power.");
             DrawResetButton(cb_luma_global_settings.GameSettings.UpscaleMovPumboPow, default_luma_global_game_settings.UpscaleMovPumboPow, "UpscaleMovPumboPow", runtime);
          }
@@ -10661,12 +12224,12 @@ public:
          if (is_disabled) ImGui::BeginDisabled(); 
          {
             if (ImGui::SliderFloat("Upscale BG Sprites: Max Input", &cb_luma_global_settings.GameSettings.UpscaleBGSpritesMax, 1.f, 6.f))
-               reshade::set_config_value(runtime, NAME, "UpscaleBGSpritesMax", cb_luma_global_settings.GameSettings.UpscaleBGSpritesMax);
+               UserConfigSet("UpscaleBGSpritesMax", cb_luma_global_settings.GameSettings.UpscaleBGSpritesMax);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Max value expected by inverse tonemap for SDR background sprites in complex scenes.");
             DrawResetButton(cb_luma_global_settings.GameSettings.UpscaleBGSpritesMax, default_luma_global_game_settings.UpscaleBGSpritesMax, "UpscaleBGSpritesMax", runtime);
       
             if (ImGui::SliderFloat("Upscale BG Sprites: Exposure", &cb_luma_global_settings.GameSettings.UpscaleBGSpritesExp, 0.f, 1.f))
-               reshade::set_config_value(runtime, NAME, "UpscaleBGSpritesExp", cb_luma_global_settings.GameSettings.UpscaleBGSpritesExp);
+               UserConfigSet("UpscaleBGSpritesExp", cb_luma_global_settings.GameSettings.UpscaleBGSpritesExp);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Max value expected by inverse tonemap for SDR background sprites in complex scenes.");
             DrawResetButton(cb_luma_global_settings.GameSettings.UpscaleBGSpritesExp, default_luma_global_game_settings.UpscaleBGSpritesExp, "UpscaleBGSpritesExp", runtime);
          }
@@ -10687,8 +12250,8 @@ public:
             {
                cb_luma_global_settings.GameSettings.UpscaleToonMax = default_luma_global_game_settings.UpscaleToonMax; 
                cb_luma_global_settings.GameSettings.UpscaleToonExp = default_luma_global_game_settings.UpscaleToonExp;
-               reshade::set_config_value(runtime, NAME, "UpscaleToonMax", cb_luma_global_settings.GameSettings.UpscaleToonMax);
-               reshade::set_config_value(runtime, NAME, "UpscaleToonExp", cb_luma_global_settings.GameSettings.UpscaleToonExp);
+               UserConfigSet("UpscaleToonMax", cb_luma_global_settings.GameSettings.UpscaleToonMax);
+               UserConfigSet("UpscaleToonExp", cb_luma_global_settings.GameSettings.UpscaleToonExp);
             }
             ImGui::PopID();
       
@@ -10697,18 +12260,18 @@ public:
             {
                cb_luma_global_settings.GameSettings.UpscaleToonMax = default_luma_global_game_settings.UpscaleToonMax; 
                cb_luma_global_settings.GameSettings.UpscaleToonExp = 0.36f;
-               reshade::set_config_value(runtime, NAME, "UpscaleToonMax", cb_luma_global_settings.GameSettings.UpscaleToonMax);
-               reshade::set_config_value(runtime, NAME, "UpscaleToonExp", cb_luma_global_settings.GameSettings.UpscaleToonExp);
+               UserConfigSet("UpscaleToonMax", cb_luma_global_settings.GameSettings.UpscaleToonMax);
+               UserConfigSet("UpscaleToonExp", cb_luma_global_settings.GameSettings.UpscaleToonExp);
             }
             ImGui::PopID();
          }
          if (ImGui::SliderFloat("Upscale Toon: Max Input", &cb_luma_global_settings.GameSettings.UpscaleToonMax, 1.f, 2.f))
-            reshade::set_config_value(runtime, NAME, "UpscaleToonMax", cb_luma_global_settings.GameSettings.UpscaleToonMax);
+            UserConfigSet("UpscaleToonMax", cb_luma_global_settings.GameSettings.UpscaleToonMax);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Max input brightness expected by inverse tonemap for toon shading scenes.");
          DrawResetButton(cb_luma_global_settings.GameSettings.UpscaleToonMax, default_luma_global_game_settings.UpscaleToonMax, "UpscaleToonMax", runtime);
       
          if (ImGui::SliderFloat("Upscale Toon: Exposure", &cb_luma_global_settings.GameSettings.UpscaleToonExp, 0.f, 1.f))
-            reshade::set_config_value(runtime, NAME, "UpscaleToonExp", cb_luma_global_settings.GameSettings.UpscaleToonExp);
+            UserConfigSet("UpscaleToonExp", cb_luma_global_settings.GameSettings.UpscaleToonExp);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Exposure multiplier for color before inverse tonemap for toon shading scenes.");
          DrawResetButton(cb_luma_global_settings.GameSettings.UpscaleToonExp, default_luma_global_game_settings.UpscaleToonExp, "UpscaleToonExp", runtime);
          
@@ -10746,14 +12309,14 @@ public:
       }
 
       // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
-      if (UserSettingsMisc::imgui_show_advanced && ImGui::CollapsingHeader("(Debug) Camera Variables Readout"))
+      if (UserSettingsMisc::imgui_show_advanced && ImGui::CollapsingHeader("(Debug) Camera"))
       {
          DrawColoredSubHeader("Readouts of variables for the main camera.");
 
-         float3 camera_pos = float3(*MemoryHack::ptr_CameraPosX, *MemoryHack::ptr_CameraPosY, *MemoryHack::ptr_CameraPosZ);
+         float3 camera_pos = float3(*MemoryHack::ptr_CameraPosX(), *MemoryHack::ptr_CameraPosY(), *MemoryHack::ptr_CameraPosZ());
          ImGui::InputFloat3("World: Position", &camera_pos.x, "%.6f", ImGuiInputTextFlags_ReadOnly);
          
-         float3 camera_target = float3(*MemoryHack::ptr_CameraTargetX, *MemoryHack::ptr_CameraTargetY, *MemoryHack::ptr_CameraTargetZ);
+         float3 camera_target = float3(*MemoryHack::ptr_CameraTargetX(), *MemoryHack::ptr_CameraTargetY(), *MemoryHack::ptr_CameraTargetZ());
          ImGui::InputFloat3("World: Target", &camera_target.x, "%.6f", ImGuiInputTextFlags_ReadOnly);
 
          float3 camera_dir = float3(camera_target.x - camera_pos.x, camera_target.y - camera_pos.y, camera_target.z - camera_pos.z);
@@ -10762,7 +12325,7 @@ public:
 
          ImGui::NewLine();
          
-         bool camera_lookat_mode = *MemoryHack::ptr_CameraLookAtMode != 0;
+         bool camera_lookat_mode = *MemoryHack::ptr_CameraLookAtMode() != 0;
          ImGui::Text("Look At Mode: "); ImGui::SameLine();
 
          ImGui::PushStyleColor(ImGuiCol_Text, !camera_lookat_mode ? ImVec4(0.5f, 1.f, 0.5f, 1.f) : ImVec4(0.5f, 0.5f, 0.5f, 1.f));
@@ -10774,23 +12337,23 @@ public:
          ImGui::PopStyleColor();
          
          ImGui::BeginDisabled(!camera_lookat_mode);
-         float3 camera_up = float3(*MemoryHack::ptr_CameraLookAtCustomUpX, *MemoryHack::ptr_CameraLookAtCustomUpY, *MemoryHack::ptr_CameraLookAtCustomUpZ);
+         float3 camera_up = float3(*MemoryHack::ptr_CameraLookAtCustomUpX(), *MemoryHack::ptr_CameraLookAtCustomUpY(), *MemoryHack::ptr_CameraLookAtCustomUpZ());
          ImGui::InputFloat3("Up", &camera_up.x, "%.6f", ImGuiInputTextFlags_ReadOnly);
          ImGui::EndDisabled();
 
          ImGui::NewLine();
          
-         ImGui::InputFloat("Roll", MemoryHack::ptr_CameraRollDegrees, 0.f, 0.f, "%.4f Degrees", ImGuiInputTextFlags_ReadOnly);
-         ImGui::InputFloat("Vertical FOV", MemoryHack::ptr_CameraFovVertDegrees, 0.f, 0.f, "%.4f Degrees", ImGuiInputTextFlags_ReadOnly);
+         ImGui::InputFloat("Roll", MemoryHack::ptr_CameraRollDegrees(), 0.f, 0.f, "%.4f Degrees", ImGuiInputTextFlags_ReadOnly);
+         ImGui::InputFloat("Vertical FOV", MemoryHack::ptr_CameraFovVertDegrees(), 0.f, 0.f, "%.4f Degrees", ImGuiInputTextFlags_ReadOnly);
 
-         float2 camera_nearfar = float2(*MemoryHack::ptr_CameraNear, *MemoryHack::ptr_CameraFar);
+         float2 camera_nearfar = float2(*MemoryHack::ptr_CameraNear(), *MemoryHack::ptr_CameraFar());
          ImGui::InputFloat2("World: Clip Planes", &camera_nearfar.x, "%.4f", ImGuiInputTextFlags_ReadOnly);
          float2 camera_nearfar_inv = float2(1.f / camera_nearfar.x, 1.f / camera_nearfar.y);
          ImGui::InputFloat2("World: Clip Planes Inv.", &camera_nearfar_inv.x, "%.6f", ImGuiInputTextFlags_ReadOnly);
 
          ImGui::NewLine();
 
-         float4 camera_aspect_offset = float4(*MemoryHack::ptr_AspectOffsetRight, *MemoryHack::ptr_AspectOffsetLeft, *MemoryHack::ptr_AspectOffsetDown, *MemoryHack::ptr_AspectOffsetUp);
+         float4 camera_aspect_offset = float4(*MemoryHack::ptr_AspectOffsetRight(), *MemoryHack::ptr_AspectOffsetLeft(), *MemoryHack::ptr_AspectOffsetDown(), *MemoryHack::ptr_AspectOffsetUp());
          ImGui::InputFloat4("Aspect Offset (R/L/D/U)", &camera_aspect_offset.x, "%.4f", ImGuiInputTextFlags_ReadOnly);
 
          ImGui::NewLine();
@@ -10827,6 +12390,17 @@ public:
       }
       
       // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
+      
+#if INCLUDE_MMPLUSMODSSHARED
+      ImGui::PushID("###RenderManager");
+      if (UserSettingsMisc::imgui_show_advanced && ImGui::CollapsingHeader("(Debug) RenderManager"))
+      {
+         MemoryHack::KorenKonderRenderManager::ImGuiDraw();
+      }
+      ImGui::PopID();
+#endif
+      
+      // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
       if (UserSettingsMisc::imgui_show_advanced && ImGui::CollapsingHeader("(Debug) Info"))
       {
          DrawColoredSubHeader("Various debug values/stats.");
@@ -10847,9 +12421,6 @@ public:
          
          // std::string s5 = "FMV Mode Detected: " + std::to_string(TonemapInfo::GetIsFMV(Globals::TonemapInfoBackup));
          // ImGui::BulletText(s5.c_str());
-
-         // std::string s7 = "MLAA Detected: " + std::to_string(ResourceTracker::IsDrawnMLAAPrev);
-         // ImGui::BulletText(s7.c_str());
          
          std::string s4 = "Swapchain Change Count: " + std::to_string(SwapchainInfo::change_count);
          ImGui::BulletText(s4.c_str());
@@ -10859,9 +12430,9 @@ public:
 
          std::string s9 = "Auto-Exposure Fix Ring Buffer Index Override: " + std::to_string(AutoExposureFix::viewport_curr_index);
          ImGui::BulletText(s9.c_str());
-         
-         // std::string s2 = "SK Mode: " + std::to_string(Globals::IsSKMode);
-         // ImGui::BulletText(s2.c_str());
+
+         std::string s14 = "Auto-Exposure Fix Timer: " + std::to_string(AutoExposureFix::timer.remaining_sec) + " sec";
+         ImGui::BulletText(s14.c_str());
 
          std::string s3 = "Tonemapper Peak Cached: " + std::to_string(cb_luma_global_settings.GameSettings.TonemapperPeakCached);
          ImGui::BulletText(s3.c_str());
@@ -10872,15 +12443,32 @@ public:
          std::string s10 = "Intermediate Scaling Cached: " + std::to_string(cb_luma_global_settings.GameSettings.IntermediateScalingCached);
          ImGui::BulletText(s10.c_str());
 
-         std::string s11 = "OS Time ms: " + std::to_string(TimerTimestamp::ms_curr);
-         ImGui::BulletText(s11.c_str());
+         std::string s15 = "SeparateUIBrightness Timer: " + std::to_string(SeparateUIBrightness::transition_timer.remaining_sec) + " sec";
+         ImGui::BulletText(s15.c_str());
+
+         // std::string s11 = "OS Time ms: " + std::to_string(TimerTimestamp::ms_curr);
+         // ImGui::BulletText(s11.c_str());
 
          std::string s12 = "SSS State: " + std::to_string(RenderTracker::sss_state_imgui);
          ImGui::BulletText(s12.c_str());
 
          std::string s13 = "NPR Contour Drawn: " + std::to_string(RenderTracker::IsDrawnNPRContourLastFrame());
          ImGui::BulletText(s13.c_str());
+         
       }
+
+      // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
+
+#if DEVELOPMENT
+      ImGui::PushID("###Passes");
+      if (UserSettingsMisc::imgui_show_advanced && ImGui::CollapsingHeader("(DEVELOPMENT) Render Passes"))
+      {
+         DrawColoredSubHeader("Passes executed this frame.");
+
+         RenderTracker::Passes::ImGuiHistory();
+      }
+      ImGui::PopID();
+#endif
       
       // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
 
@@ -10900,10 +12488,10 @@ public:
       
       ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
       
-      if (ImGui::Checkbox("Show Extra Settings", &UserSettingsMisc::imgui_show_advanced)) reshade::set_config_value(runtime, NAME, "UIIsAdvanced", UserSettingsMisc::imgui_show_advanced);
+      if (ImGui::Checkbox("Show Extra Settings", &UserSettingsMisc::imgui_show_advanced)) UserConfigSet("UIIsAdvanced", UserSettingsMisc::imgui_show_advanced);
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Reveal settings for power users.");
 
-      if (ImGui::Checkbox("Hide README", &UserSettingsMisc::imgui_readme_done)) reshade::set_config_value(runtime, NAME, "UIIsReadmeDone", UserSettingsMisc::imgui_readme_done);
+      if (ImGui::Checkbox("Hide README", &UserSettingsMisc::imgui_readme_done)) UserConfigSet("UIIsReadmeDone", UserSettingsMisc::imgui_readme_done);
       if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Show README again.");
 
       if (ImGui::Button("Panic Reset (Use only at Customization screen!)")) ResetAllGraphicsStates(false);
@@ -11022,6 +12610,10 @@ public:
       ImGui::BulletText("XSongPack.dll (memory addresses)");  ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/korenkonder/MMPlusMods/tree/master/src/XSongPack");
       ImGui::PopID();
 
+      ImGui::PushID("###MMPlusModsShared");
+      ImGui::BulletText("MMPlusModsShared (memory addresses)");  ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/korenkonder/MMPlusMods/blob/master/src/MMPlusModsShared/render_manager.hpp");
+      ImGui::PopID();
+      
       ImGui::PushID("###Display Commander");
       ImGui::BulletText("SpecialK (memory addresses)"); ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/SpecialKO/SpecialK/blob/6fe51ee1eca4aee26a59e227ee5402ad3b55fcc0/src/plugins/unclassified.cpp#L1264");
       ImGui::PopID();
@@ -11046,6 +12638,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
       // event: early
       Installation::OnDLLMainAttachEarly(hModule);
       MemoryHack::OnDLLMainAttachEarly(hModule);
+      RenderTracker::OnDLLMainAttachEarly(hModule); 
       OutputHandling::OnDLLMainAttachEarly(); // chooses swapchain upgrade
 
       // texture upgrade
@@ -11072,6 +12665,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
    Installation::OnDLLMainLate(ul_reason_for_call);
    Camera::OnDLLMainLate(hModule, ul_reason_for_call);
    SSAA::OnDLLMainLate(hModule, ul_reason_for_call);
+   LUTBiasCached::OnDLLMainLate(ul_reason_for_call);
 
    return TRUE;
 } 

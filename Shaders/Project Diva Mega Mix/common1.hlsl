@@ -298,6 +298,15 @@ namespace NeuTwo {
     return numerator * rsqrt(denominator_squared);
   }
 
+  // \min\left(p,\frac{cpx}{\left(x^{a}\cdot\left(c^{a}-p^{a}\right)+\left(c^{a}\cdot p^{a}\right)\right)^{\frac{1}{a}}}\right)
+  float Neupow(float x, float peak, float clip, float a) {
+    float p = peak;
+    float c = clip;
+    float numerator = c * p * x;
+    float denominator = pow(pow(x, a) * (pow(c, a) - pow(p, a)) + pow(c * p, a), 1.0 / a);
+    return min(p, numerator / denominator);
+  }
+
   float3 PerChannel(float3 color) {
     return float3(Neutwo(color.r),
                   Neutwo(color.g),
@@ -316,6 +325,11 @@ namespace NeuTwo {
                   Neutwo(color.b, peak.b, clip.b));
   }
 
+  float3 PerChannelPow(float3 color, float3 peak, float3 clip, float a) {
+    return float3(Neupow(color.r, peak.r, clip.r, a),
+                  Neupow(color.g, peak.g, clip.g, a),
+                  Neupow(color.b, peak.b, clip.b, a));
+  }
 
   namespace inverse {
     // f_{i}\left(x\right)=\frac{x}{\sqrt{-xx+1}}
@@ -576,9 +590,9 @@ float3 Tonemap_Complex(float3 colorT, float4 v3, bool isLookBack = true, bool is
     r1.y *= 0.995f;
 
     // debug: overshoot (but at this point, it should blow out white anyway)
-#if TEST
-    if (lutInput > 1.0f) return float3(5, 0, 0);
-#endif
+    #if TEST
+      if (lutInput > 1.0f) return float3(5, 0, 0);
+    #endif
   }
 #else // calculate per pixel (TODO: del)
   /*
@@ -641,7 +655,7 @@ float3 Tonemap_Complex(float3 colorT, float4 v3, bool isLookBack = true, bool is
   r0.xz = r0.y * r0.xz + r1.y; // r & b channel
   r0.y = dot(r1.xyz, float3(-0.508475006, 1, -0.186441004)); // g channel (recovered)
 
-  r0.xyz = r0.xyz * g_tone_scale.xyz + g_tone_offset.xyz; // gamma color grade gain-offset slope
+  // gain and offset is delayed until after HDR processing
 
   return r0.xyz;
 }
@@ -662,13 +676,13 @@ void Tonemap_ResolveComplexWithExposure(inout float3 colorT, inout float3 colorU
     colorT = Tonemap_Complex(colorT, v3, true, false); //tonemap
 
     float exposure = Tonemap_Complex_GetExposure(0.46, 0.18, v3);
-    if (exposure > 0) colorU *= exposure; // case where curve is insane theshold / hard clip. // TODO: should we resample at with higher input? prob not worth compute.
+    colorU *= exposure;
   #endif
   return;
 }
 #endif
 #ifdef TONEMAP_FADE
-float3 Tonemap_DoFade(float3 x) {
+float3 Tonemap_DoFade(float3 x) { // TODO: use
   float4 r0, r1, r2, r3, r4;
   r0 = float4(x, 1);
 
@@ -688,11 +702,12 @@ float3 Tonemap_DoFade(float3 x) {
 ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 // REQUIRES colorU linear!
 // isIVT is constexpr type beat
-float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D<float4> texColor, /* float4 g_tone_offset, */ const bool isIVT = false) {
+float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D<float4> texColor, float4 g_tone_scale1, float4 g_tone_offset1, const bool isIVT = false) {
   // return colorT; //debug
   // return EncodeIntermediate(colorU);
   
   #if CUSTOM_SDR_1 == 1
+    colorT = colorT * g_tone_scale1.xyz + g_tone_offset1.xyz;
     return saturate(colorT);
   #endif
 
@@ -743,7 +758,7 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
       float color_scaled_y; // upgrade's output y
 
       float3 colorN = colorU * (colorNy / colorUy);
-      color_scaled = RestorePostProcess(colorU, colorN, colorT, 0, true);
+      color_scaled = RestorePostProcess(colorU, colorN, colorT, DVS2, true);
       color_scaled = max(color_scaled, 0);
       color_scaled_y = GetLuminance(color_scaled, CS_BT709);
 
@@ -777,12 +792,20 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
       // float SatBookstInvSat = 0.940;
 
       // setup: V2.1 slightly stronger blowout
+      // float PCBlowoutLumaEnd = 0.414;
+      // float PCBlowoutPerChannelEnd = 3.207;
+      // float PCBlowoutPerChannelClip = 3.821;
+      // float PCBlowoutPerChannel2ndEnd = 8.066;
+      // float PCBlowoutPerChannel2ndStartRatio = 0.183;
+      // float SatBookstInvSat = 0.9;
+
+      // V2.2
       float PCBlowoutLumaEnd = 0.414;
-      float PCBlowoutPerChannelEnd = 3.207;
+      float PCBlowoutPerChannelEnd = 6.541;
       float PCBlowoutPerChannelClip = 3.821;
-      float PCBlowoutPerChannel2ndEnd = 8.066;
+      float PCBlowoutPerChannel2ndEnd = 21.063;
       float PCBlowoutPerChannel2ndStartRatio = 0.183;
-      float SatBookstInvSat = 0.940;
+      float SatBookstInvSat = 0.938;
 #endif
 
       // // setup: DVS
@@ -926,7 +949,7 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
   float p = GS.TonemapperPeakCached;
   float m = GS.TonemapperMaxExpectedCached;
 
-  #if CUSTOM_HDRTONEMAPONSDR == 1 // force SDR
+  #if CUSTOM_HDRTONEMAPONSDR == 1 // force in SDR (400 @ 380)
     p = 1;
     m = 38;
   #endif
@@ -937,8 +960,9 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
     float l = max(colorT.x, max(colorT.y, colorT.z)); //max channel
   #endif
 
-  float lT = HermiteSpline::HermiteSplineLuminanceRolloff(l, p, m); //REQUIRED HQ HermiteSpline!
+  float lT = HermiteSpline::HermiteSplineLuminanceRolloff(l, p /* * DVS10 */, m); //REQUIRED HQ HermiteSpline!
   colorT *= safeDivision(lT, l, 0);
+  // colorT = NeuTwo::PerChannelPow(colorT, p, p * DVS10, DVS9);
 
   // clamp peak
   #if CUSTOM_TONEMAP_CLAMP == 1
@@ -948,7 +972,14 @@ float3 Tonemap_Do(in float3 colorU, in float3 colorT, in float2 uv, in Texture2D
   #endif
 
   // gamme encode
-  colorT = EncodeIntermediate(max(0, colorT));
+  colorT = EncodeIntermediate(colorT);
+
+  // gain offset
+  colorT = colorT * g_tone_scale1.xyz + g_tone_offset1.xyz;
+  colorT = max(0, colorT);
+  #if CUSTOM_TONEMAP_CLAMP == 1
+    colorT = min(colorT, EncodeIntermediate(p));
+  #endif
 
   return colorT;
 }

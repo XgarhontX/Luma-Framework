@@ -90,7 +90,7 @@ void main(
   // r0.xyzw = min(float4(0.959999979,0.959999979,0.959999979,1), r0.xyzw);
   r1.w = 1 + -r0.w;
   r0.xyz = Tonemap_SaveSprites_UpgradeSpritesOnly(r1.xyz) * r1.www + r0.xyz;
-  r0.xyz = /* saturate */(r0.xyz * g_tone_scale.xyz + g_tone_offset.xyz);
+  // r0.xyz = /* saturate */(r0.xyz * g_tone_scale.xyz + g_tone_offset.xyz);
 
   //Tonemap
   float3 colorUntonemapped = r0.xyz;
@@ -101,7 +101,7 @@ void main(
   #else 
     const bool isIVT = true;
   #endif
-  r0.xyz = Tonemap_Do(colorUntonemapped, r0.xyz, v1.xy, g_textures_0_, isIVT);
+  r0.xyz = Tonemap_Do(colorUntonemapped, r0.xyz, v1.xy, g_textures_0_, g_tone_scale, g_tone_offset, isIVT);
 
   //fade + out
   r1.x = cmp(0 < g_fade_color.w);

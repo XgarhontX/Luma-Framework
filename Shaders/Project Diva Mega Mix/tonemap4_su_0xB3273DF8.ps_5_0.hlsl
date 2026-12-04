@@ -145,7 +145,7 @@ void main(
 
   Tonemap_ResolveComplexWithExposure(r0.xyz, colorUntonemapped, v3);
 
-  r0.xyz = Tonemap_Do(colorUntonemapped, r0.xyz, v1.xy, g_textures_0_);
+  r0.xyz = Tonemap_Do(colorUntonemapped, r0.xyz, v1.xy, g_textures_0_, g_tone_scale, g_tone_offset);
 
   //fade + out
   r1.x = cmp(0 < g_fade_color.w);
