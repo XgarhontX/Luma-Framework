@@ -3217,7 +3217,6 @@ namespace SSAA
       void Hook()
       {
          if (Installation::DLLs::SSAAEnable) return;
-         // if (!DEVELOPMENT) return;
 
          // hook
          OriginalRenderInit = reinterpret_cast<RenderInitFunction>(MemoryHack::base_game + 0x04d77f0);
@@ -3593,7 +3592,6 @@ namespace MSAA
       native_device_context->RSSetScissorRects(1, &rect);
       native_device_context->RSSetState(nullptr);
       
-
       constexpr ID3D11RenderTargetView* null_rtv = nullptr;
       ID3D11RenderTargetView* rtv_effective = null_rtv;
          if (mode == FastColorAndDepth) rtv_effective = Resources::orig_rtv0.get(); // main color
@@ -3972,7 +3970,7 @@ namespace MotionVectors
    {
       // array of rgb32f SV_POSITION
       // int vertex index count
-      // array of skining weights
+      // array of skinning weights
 
       // equality: same vertex index count, then if collide, compare 
    };
@@ -11720,7 +11718,7 @@ public:
             if (ImGui::Checkbox("Enable (Restart Required)", &SSAA::override_ssaa))
                UserConfigSet(SSAA::reshadesave_override_ssaa, SSAA::override_ssaa);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-               ImGui::SetTooltip("This is the exact same hack as korenkonder\nChoose your preferred method (though it may be best to use korenkonder to show support)!");
+               ImGui::SetTooltip("This is the exact same hack as korenkonder.\nChoose your preferred method (though it may be best to use korenkonder to show support)!");
             
             // if (override_ssaa_prev != SSAA::override_ssaa)
             // {
