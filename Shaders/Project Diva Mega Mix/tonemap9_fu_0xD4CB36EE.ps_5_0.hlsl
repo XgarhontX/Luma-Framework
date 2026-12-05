@@ -84,6 +84,7 @@ void main(
   #if CUSTOM_SDR_1
     r0.xyz = min(0.959999979, r0.xyz); // eww, but it deglows
   #endif
+  r0.xyz /= 0.959999979; // new boost to 1
 
   colorUntonemapped = r0.xyz;
   colorUntonemapped = DecodeIntermediate(max(0, colorUntonemapped));

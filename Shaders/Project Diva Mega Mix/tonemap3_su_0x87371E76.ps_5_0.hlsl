@@ -120,6 +120,7 @@ void main(
   #if CUSTOM_SDR_1
     r1.xyz = min(0.959999979, r1.xyz); // eww, but it deglows
   #endif
+  r1.xyz /= 0.959999979; // new boost to 1
   r0.xyz = r1.www ? r1.xyz : r0.xyz;
 
 

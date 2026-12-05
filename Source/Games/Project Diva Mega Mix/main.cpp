@@ -207,7 +207,7 @@ namespace Installation // support for mod manager's config.toml
          return exe_path.append(exe_name);
       }
 
-      void OnDLLMainAttachEarly(HMODULE hModule)
+      void OnDLLMainAttachLate(HMODULE hModule)
       {
          exe = GetModulePath(nullptr); // doesn't return .exe!?!?!
          exe_name = "DivaMegaMix.exe"; // TODO: dynamic wrost case
@@ -218,10 +218,7 @@ namespace Installation // support for mod manager's config.toml
          auto path_shaders_module = addon; path_shaders_module.append("Luma");
          
          shaders = path_shaders_module;
-      }
-
-      void OnDLLMainAttachLate()
-      {
+         
          // log all paths
          LogMessage(3, std::format("Installation: exe {}", exe.string()).c_str());
          LogMessage(3, std::format("Installation: addon {}", addon.string()).c_str());
@@ -231,55 +228,56 @@ namespace Installation // support for mod manager's config.toml
 
    namespace DLLs
    {
-      HMODULE SSAAEnabled;
+      HMODULE SSAAEnable;
       HMODULE RenderWhilePaused;
       HMODULE XSongPack;
       HMODULE HighFrameRate;
+      HMODULE ps4; // PS4 FT UI
       HMODULE zzz_display_commander_megamix;
-
-      void OnDLLMainAttachEarly(HMODULE hModule)
+      
+      void Detect()
       {
-         SSAAEnabled = GetModuleHandleA("SSAAEnabled.dll");
-         RenderWhilePaused = GetModuleHandleA("RenderWhilePaused.dll");
-         XSongPack = GetModuleHandleA("XSongPack.dll");
-         HighFrameRate = GetModuleHandleA("HighFrameRate.dll");
-         zzz_display_commander_megamix = GetModuleHandleA("zzz_display_commander_megamix.addon64");
+         // detect
+         if (!SSAAEnable) SSAAEnable = GetModuleHandleA("SSAAEnable.dll");
+         if (!RenderWhilePaused) RenderWhilePaused = GetModuleHandleA("RenderWhilePaused.dll");
+         if (!XSongPack) XSongPack = GetModuleHandleA("XSongPack.dll");
+         if (!HighFrameRate) HighFrameRate = GetModuleHandleA("HighFrameRate.dll");
+         if (!ps4) ps4 = GetModuleHandleA("ps4.dll");
+         if (!zzz_display_commander_megamix) zzz_display_commander_megamix = GetModuleHandleA("zzz_display_commander_megamix.addon64");
       }
-
-      void OnDLLMainAttachLate()
+      
+      void Log()
       {
          auto HMODULEToString = [](HMODULE hModule) -> std::string { return hModule ? "true" : "false"; };
-         
-         // log all DLLs
-         LogMessage(3, std::format("Installation: SSAAEnabled.dll {}", HMODULEToString(SSAAEnabled)).c_str());
+
+         LogMessage(3, std::format("Installation: SSAAEnable.dll {}", HMODULEToString(SSAAEnable)).c_str());
          LogMessage(3, std::format("Installation: RenderWhilePaused.dll {}", HMODULEToString(RenderWhilePaused)).c_str());
          LogMessage(3, std::format("Installation: XSongPack.dll {}", HMODULEToString(XSongPack)).c_str());
          LogMessage(3, std::format("Installation: HighFrameRate.dll {}", HMODULEToString(HighFrameRate)).c_str());
-         // LogMessage(3, std::format("Installation: zzz_display_commander_megamix.addon64 {}", zzz_display_commander_megamix).c_str());
+         LogMessage(3, std::format("Installation: ps4.dll {}", HMODULEToString(ps4)).c_str());
+         LogMessage(3, std::format("Installation: zzz_display_commander_megamix.addon64 {}", HMODULEToString(zzz_display_commander_megamix)).c_str());
+      }
+
+      void OnDLLMainAttachLate(HMODULE hModule)
+      {
+         Detect();
       }
 
       void OnInitSwapchain(int change_count)
       {
-         [[unlikely]] if (change_count == 0) zzz_display_commander_megamix = GetModuleHandleA("zzz_display_commander_megamix.addon64"); // because "zzz" force late load order
+         [[unlikely]] if (change_count == 0)
+         {
+            Detect();
+            Log();
+         }
       }
    }
    
-   void OnDLLMainAttachEarly(HMODULE hModule)
+   void OnDLLMainLate(HMODULE hModule, DWORD ul_reason_for_call)
    {
-      Paths::OnDLLMainAttachEarly(hModule);
-      DLLs::OnDLLMainAttachEarly(hModule);
-   }
-   
-   void OnDLLMainLate(DWORD ul_reason_for_call)
-   {
-      if (ul_reason_for_call == DLL_PROCESS_ATTACH)
-      {
-         Paths::OnDLLMainAttachLate();
-         DLLs::OnDLLMainAttachLate();
-      }
-      else if (ul_reason_for_call == DLL_PROCESS_DETACH)
-      {
-      }
+      if (ul_reason_for_call != DLL_PROCESS_ATTACH) return;
+      Paths::OnDLLMainAttachLate(hModule);
+      DLLs::OnDLLMainAttachLate(hModule);
    }
 
    void OnInitSwapchain(int change_count)
@@ -426,6 +424,7 @@ namespace MemoryHack
    // From https://github.com/korenkonder/MMPlusMods/blob/master/src/MMPlusModsShared/render_manager.hpp
    union RenderDataLite
    {
+      FIELD(int,             draw_mode,         0x04E4); // see DrawModeHandler::Mode
       FIELD(float,           lut_scale,         0x09FC); // supposed to be float_t field_9F8[2]; 0x09F8 but [0] never used!
    };
    union RenderLite
@@ -452,7 +451,6 @@ namespace MemoryHack
       FIELD(uint8_t, menuFlag, 0x780);
    };
    SomeStructThatHasMenuFlag** ptr_menuFlagStruct = reinterpret_cast<SomeStructThatHasMenuFlag**>(base_game + 0x11481E8);
-   
 
 #if INCLUDE_MMPLUSMODSSHARED
    namespace KorenKonderRenderManager
@@ -944,7 +942,7 @@ namespace MemoryHack
          // float_t image_quality;
          ImGui::InputFloat("image_quality", &rd.image_quality);
          // int32_t field_4E4;
-         ImGui::InputInt("field_4E4", &rd.field_4E4);
+         ImGui::InputInt("draw mode, 0=draw, 1=draw to freeze frame, 2=no (field_4E4)", &rd.field_4E4);
          // int32_t flags;
          ImGui::CheckboxFlags("flags", &rd.flags, 1);
          // p_dx_query_occlusion lens_shaft_query[3];
@@ -1132,10 +1130,10 @@ namespace MemoryHack
       return true;
    }
    
-   void OnDLLMainAttachEarly(HMODULE hModule)
-   {
-
-   }
+   // void OnDLLMainAttachEarly(HMODULE hModule)
+   // {
+   //
+   // }
    
    bool IsMenu()
    {
@@ -1247,7 +1245,7 @@ namespace RenderTracker // partial
    uint8_t count_main_color_clears = 0; // count of ClearRenderTargetView on main color
    uint8_t count_main_color_clears_draws_after = 0; // (exec first-most) count of OnDrawOrDispatch after last ClearRenderTargetView on main color
 
-   bool is_drawing_main_color_3d = false; // after SSS (resolved or skipped), then after bg sprites and whatnot.
+   // bool is_drawing_main_color_3d = false; // after SSS (resolved or skipped), then after bg sprites and whatnot.
    // bool is_drawing_main_color_3d_transparency = false;
    //
    // enum MainColorState : uint8_t
@@ -1271,7 +1269,7 @@ namespace RenderTracker // partial
    bool IsSSSSkipped() { return sss_state == SSSState_Skipped; }
    bool IsSSSResolved() { return sss_state == SSSState_Resolved; }
    bool IsMainColorBeingOrHasBeenDrawnTo() { return IsSSSResolvedOrSkipped(); } // TODO: if needed, track exactly when it is used, since rn it's just after SSS. there could be DuplicateWorldReflections & BGSprites
-   bool IsMainColorBeingOrHasBeenDrawnToFor3D() { return is_drawing_main_color_3d; }
+   // bool IsMainColorBeingOrHasBeenDrawnToFor3D() { return is_drawing_main_color_3d; }
    // bool IsMainColorBeingOrHasBeenDrawnToFor3DTransparency() { return ; }
    
    bool is_drawn_to_swapchain = false; // when shader draws
@@ -1287,7 +1285,7 @@ namespace RenderTracker // partial
       draw_index = -1;
       count_main_color_clears = 0;
       count_main_color_clears_draws_after = 0;
-      is_drawing_main_color_3d = false;
+      // is_drawing_main_color_3d = false;
       sss_state_imgui = sss_state;
       sss_state = SSSState_Unknown;
       is_drawn_to_swapchain = false;
@@ -1504,10 +1502,10 @@ namespace RenderTracker // partial
 //          OriginalEndPass(idk);
 //       }
 
-      void OnDLLMainAttachEarly()
-      {
-
-      }
+      // void OnDLLMainAttachEarly()
+      // {
+      //
+      // }
 
       void OnDLLMainAttachLate()
       {
@@ -2172,6 +2170,7 @@ namespace Camera
       
       float2 curr_ndc = {};
       float2 curr_raw = {};
+      bool curr_valid = false;
 
       void CalculateSet()
       {
@@ -2277,6 +2276,7 @@ namespace Camera
       //    {
       //       curr_ndc = {};
       //       curr_raw = {};
+      //       curr_valid = false;
       //       return;
       //    }
       //
@@ -2287,6 +2287,7 @@ namespace Camera
       //       mat[i]     += curr_ndc.x * mat[12 + i];
       //       mat[4 + i] += curr_ndc.y * mat[12 + i];
       //    }
+      //    curr_valid = true;
       // }
 
       void CalculateSetJitterForParse()
@@ -2296,10 +2297,12 @@ namespace Camera
          {
             curr_ndc = {};
             curr_raw = {};
+            curr_valid = false;
          }
          else
          {
             CalculateSet();
+            curr_valid = true;
          }
       }
    }
@@ -2327,6 +2330,9 @@ namespace Camera
    {
       uint curr = 0;
       bool is_new_shot = false; // used to reset temporal effects, i.e. TAA
+
+      // TODO: track rndr::Render->reset_exposure
+      // TODO: worst case, track camera accel to detect new shot, rndr::Render tracks view point & interest with prev
    }
 
    using ParseTAAJitterFunction = void (__fastcall *)(uintptr_t, float*, float);
@@ -2452,6 +2458,11 @@ namespace Camera
    void OnPresent()
    {
       Jitter::CalculateSetJitterForParse();
+   }
+
+   bool DrawModeHandler_IsRequireDraw()
+   {
+      return Jitter::curr_valid;
    }
 }
 
@@ -3161,6 +3172,13 @@ namespace AntiAliasing
    void HardReset()
    {
       Resources::Reset();
+
+      // auto rm = MemoryHack::ptr_RenderManagerLite(); ASSERT(rm);
+      // auto r = rm->render; ASSERT(r);
+      // [[unlikely]] if (r->mlaa == 0)
+      // {
+      //    
+      // }
    }
 }
 
@@ -3194,35 +3212,15 @@ namespace SSAA
          LogMessage(3, std::format("SSAA::RenderInit(): Called with ssaa={}, hd_res={}, ss_alpha_mask={}, npr={}, a5={}. Override to ssaa={}, hd_res={}.", ssaa, hd_res, ss_alpha_mask, npr, a5, ssaa_new, hd_res_new).c_str());
          
          OriginalRenderInit(ssaa_new, hd_res, ss_alpha_mask, npr, a5);
-
-         // static bool override_ssaa_prev = override_ssaa;
-         // if (override_ssaa_prev != override_ssaa)
-         // {
-         //    override_ssaa_prev = override_ssaa;
-         //    LogMessage(3, std::format("SSAA: RenderInit() switched to {}.", override_ssaa ? "enabled" : "disabled").c_str());
-         //    ResetAllGraphicsStates(true);
-         // }
-         // override_ssaa_prev = override_ssaa;
       }
 
       void Hook()
       {
-         if (Installation::DLLs::SSAAEnabled) return;
+         if (Installation::DLLs::SSAAEnable) return;
          // if (!DEVELOPMENT) return;
 
-         constexpr uintptr_t offset_call = 0x02b64f9;
-         constexpr uintptr_t offset_target = 0x04d77f0;
-         constexpr std::array<uint8_t, 5> pattern = { 0xE8, 0xF2, 0x12, 0x22, 0x00 };
-
-         // verify CALL
-         if (std::memcmp(reinterpret_cast<const void*>(MemoryHack::base_game + offset_call), pattern.data(), pattern.size()) != 0)
-         {
-            MessageBoxA(nullptr, "FATAL! SSAA hook:\nCALL mismatch.", "Luma", MB_ICONERROR);
-            std::exit(EXIT_FAILURE);
-         }
-
          // hook
-         OriginalRenderInit = reinterpret_cast<RenderInitFunction>(MemoryHack::base_game + offset_target);
+         OriginalRenderInit = reinterpret_cast<RenderInitFunction>(MemoryHack::base_game + 0x04d77f0);
          MemoryHack::HookDetour(reinterpret_cast<PVOID*>(&OriginalRenderInit), reinterpret_cast<PVOID>(&RenderInit), "SSAA::RenderInit");
       }
    }
@@ -3240,7 +3238,7 @@ namespace SSAA
 
    void OnLoad()
    {
-      if (DEVELOPMENT) UserConfigGet(reshadesave_override_ssaa, override_ssaa);
+      UserConfigGet(reshadesave_override_ssaa, override_ssaa);
    }
 
    void OnRenderResolutionFound(uint2 render_resolution, DeviceData& device_data)
@@ -3251,9 +3249,9 @@ namespace SSAA
       uint thres = native_pix * 1.1f;
       enabled = rtv_pix > thres;
       
-      enabled |= Installation::DLLs::SSAAEnabled != nullptr;
+      enabled |= Installation::DLLs::SSAAEnable != nullptr;
       
-      LogMessage(3, std::format("SSAA::OnRenderResolutionFound(): SSAA {} (Render: {}x{}, Output: {}x{}, DLL: {})", enabled ? "enabled" : "disabled", render_resolution.x, render_resolution.y, device_data.output_resolution.x, device_data.output_resolution.y, Installation::DLLs::SSAAEnabled != nullptr).c_str());
+      LogMessage(3, std::format("SSAA::OnRenderResolutionFound(): SSAA {} (Render: {}x{}, Output: {}x{}, DLL: {})", enabled ? "enabled" : "disabled", render_resolution.x, render_resolution.y, device_data.output_resolution.x, device_data.output_resolution.y, Installation::DLLs::SSAAEnable != nullptr).c_str());
    }
    
    // normal Final isn't drawn when SSAA. we must find other ways to check
@@ -3624,7 +3622,7 @@ namespace MSAA
    // called by XeGTAO, requests resolve
    void ResolveMSAA_XeGTAO(ID3D11DeviceContext* native_device_context, DeviceData& device_data, uint32_t ps)
    {
-      ASSERT_MSG(ps == 0xF94D4A4A || ps == 0xF268BF9B, "MSAA::XeGTAO_ResolveMSAA() requested when not sun_no_textured_ps / sun");
+      // ASSERT_MSG(ps == 0xF94D4A4A || ps == 0xF268BF9B, "MSAA::XeGTAO_ResolveMSAA() requested when not sun_no_textured_ps / sun"); // extremely rare case: Wintry Winds without sun
       ASSERT_MSG(state_draws_since_last_depth_resolve == -1, "MSAA::XeGTAO_ResolveMSAA() requested when not in ReplacedAndDrawing");
       ResolveMSAA_Internal(native_device_context, device_data, FastDepth, false);
    }
@@ -4247,9 +4245,9 @@ namespace XeGTAO // partial
    std::unordered_map<uint32_t, int8_t> relevant_shaders_to_main_color_srv = { 
       {0xF94D4A4A, -1}, // random write before transparency (sun_no_textured_ps)
       {0xF268BF9B, -1}, // random write before transparency (sun)
-      {0x757CC85C, -1}, // idk, just draws some sprite (ghost)
-      {0x043F4B65, 1}, // DoF uses scene color + prefiltered depth to blur
-      {0x68722F15, 0}, // Downsample for bloom & autoexposure
+      {0x757CC85C, -1}, // lens flare (ghost)
+      {0x043F4B65,  1}, // DoF uses scene color + prefiltered depth to blur
+      {0x68722F15,  0}, // Downsample for bloom & autoexposure
       // TODO: 0xEAEE5F62 transparency ps (see MSAA::OnCopyResource). currently, XeGTAO doesn't break because there's usually sun_no_textured_ps before it. 
    };
    
@@ -4627,6 +4625,8 @@ namespace XeGTAO // partial
          ComPtr<ID3D11Buffer> cb = nullptr;
       }
 
+      ComPtr<ID3D11DepthStencilState> testonly_dss = nullptr;
+
       void Reset()
       {
          size = { 0, 0 };
@@ -4639,6 +4639,8 @@ namespace XeGTAO // partial
          Color::srv.reset();
 
          SceneCB::cb.reset();
+
+         testonly_dss.reset();
       }
    }
 
@@ -4787,7 +4789,7 @@ namespace XeGTAO // partial
       return CreatedResource::initialized;
    }
 
-   bool TryDraw(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data, uint32_t ps, int main_color_index)
+   bool TryDraw(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data, uint32_t ps, int8_t main_color_index)
    {
       // get bound main color RES from original draw
       ComPtr<ID3D11Resource> main_color_res = nullptr;
@@ -5065,7 +5067,7 @@ namespace XeGTAO // partial
    {
       // gatekeep: not enabled
       if (!enabled) return DrawOrDispatchOverrideType::None;
-      if (disallow_for_npr && !TonemapInfo::GetIsPBRFromIndex(TonemapInfo::GetIndex(TonemapInfo::tonemapinfo_prev))) return DrawOrDispatchOverrideType::None;
+      if (disallow_for_npr && RenderTracker::IsDrawnNPRContourLastFrame()) return DrawOrDispatchOverrideType::None;
       if (DEVELOPMENT && !IsModEnabled()) return DrawOrDispatchOverrideType::None;
 
       /*
@@ -5093,14 +5095,40 @@ namespace XeGTAO // partial
          {
             if (RenderTracker::IsMainColorBeingOrHasBeenDrawnTo())
             {
-               // failed: debug only allows dof or downsample shaders
+               // init
+               int8_t main_color_index = -2;
+
+               // failed: debug only allows dof or downsample shaders   
                if (debug_late && ps != 0x043F4B65 && ps != 0x68722F15) break;
+
+               // failed: not Test Only DSS (e.g. Wintry Winds w/o sun_no_textured_ps)
+               if (FoundResource::testonly_dss)
+               {
+                  ComPtr<ID3D11DepthStencilState> dss = nullptr;
+                  native_device_context->OMGetDepthStencilState(dss.put(), nullptr);
+                  if (dss.get() != FoundResource::testonly_dss.get()) break;
+                  main_color_index = -1; // skips relevant shaders lookup
+               }
+               else if (ps == 0xF94D4A4A) // else find it from sun_no_textured_ps
+               {
+                  native_device_context->OMGetDepthStencilState(FoundResource::testonly_dss.put(), nullptr);
+                  if constexpr (DEVELOPMENT)
+                  {
+                     ASSERT_MSG(FoundResource::testonly_dss.get() != nullptr, "XeGTAO::OnDrawOrDispatchOverride() failed to get testonly_dss");
+                     D3D11_DEPTH_STENCIL_DESC dss_desc = {};
+                     FoundResource::testonly_dss->GetDesc(&dss_desc);
+                     ASSERT_MSG(dss_desc.DepthEnable == TRUE && dss_desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ZERO, "XeGTAO::OnDrawOrDispatchOverride() testonly_dss is not DepthEnable=TRUE and DepthWriteMask=ZERO");
+                  }
+               }
             
                // failed: no relevant_shaders_to_main_color_srv
-               auto i = relevant_shaders_to_main_color_srv.find(ps);
-               if (i == relevant_shaders_to_main_color_srv.end()) break;
-               int main_color_index = i->second;
-            
+               if (main_color_index == -2)
+               {
+                  auto i = relevant_shaders_to_main_color_srv.find(ps);
+                  if (i == relevant_shaders_to_main_color_srv.end()) break;
+                  main_color_index = i->second;
+               }
+               
                // try drawing XeGTAO
                if (TryDraw(native_device, native_device_context, cmd_list_data, device_data, ps, main_color_index))
                   state = Done;
@@ -6916,6 +6944,7 @@ namespace PS4Blur
    constexpr float accum_mul = 1.f / accum_frames;
    uint8_t accum_state = 0;
    constexpr int accum_state_max = accum_frames + 2;
+   bool IsAccumulateComplete() { return accum_state >= accum_state_max; }
 
    namespace Resources
    {
@@ -9611,6 +9640,174 @@ namespace LUTBuilderScan
 }
 #endif
 
+namespace DrawModeHandler // inspired by RenderWhilePaused https://gamebanana.com/mods/571095
+{
+   // imgui: user
+   constexpr const char* reshadesave_draw_when_imgui = "DrawModeHandlerDrawWhenImGui";
+   constexpr bool draw_when_imgui_default = true;
+   bool draw_when_imgui = draw_when_imgui_default;
+
+   // imgui: token
+   bool token_imgui = false;
+
+   // mode
+   enum Mode : int8_t // matches rndr::Render::Data + 0x04E4 (ofc no -1)
+   {
+      Unpatched = -1,
+      Draw = 0,
+      DrawAndSaveToPauseTex = 1,
+      SkipDrawToShowPauseTex = 2,
+   };
+   const char* ModeToString(Mode mode)
+   {
+      switch (mode)
+      {
+         case Unpatched: return "Unpatched";
+         case Draw: return "Draw";
+         case DrawAndSaveToPauseTex: return "Draw & Save To Pause Texture";
+         case SkipDrawToShowPauseTex: return "Skip Draw & Show Pause Texture";
+         default: return "Unknown";
+      }
+   }
+
+   namespace Patch
+   {
+      // 14049c3cf 41 89 87 e4 04 00 00  MOV dword ptr [R15 + DAT_000004e4],EAX (move desired mode to rndr::Render::Data + 0x09D8)
+      // (RenderWhilePaused doesn't change this... idk where it hooks)
+      constexpr uint8_t orig[7] = { 0x41, 0x89, 0x87, 0xe4, 0x04, 0x00, 0x00 };
+      constexpr uint8_t noop[7] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+      bool patch_applied = false;
+
+      void FirstTime()
+      {
+         // VirtualProtect
+         DWORD oldProtect;
+         auto result = VirtualProtect(reinterpret_cast<void*>(0x14049c3cf), sizeof(orig), PAGE_EXECUTE_READWRITE, &oldProtect);
+         if (!result)
+         {
+            MessageBoxA(nullptr, "FATAL! DrawModeHandler:\nFailed to VirtualProtect()!", "Luma", MB_ICONERROR);
+            std::exit(EXIT_FAILURE);
+         }
+
+         // verify
+         if (memcmp(reinterpret_cast<void*>(0x14049c3cf), orig, sizeof(orig)) != 0)
+         {
+            MessageBoxA(nullptr, "FATAL! DrawModeHandler:\nUnexpected bytes at patch location!", "Luma", MB_ICONERROR);
+            std::exit(EXIT_FAILURE);
+         }
+      }
+
+      void Apply(Mode mode)
+      {
+         // unpatch
+         [[likely]] if (mode == Unpatched)
+         {
+            if (patch_applied)
+            {
+               memcpy(reinterpret_cast<void*>(0x14049c3cf), orig, sizeof(orig));
+               patch_applied = false;
+            }
+            return;
+         }
+         
+         // patch
+         if (!patch_applied)
+         {
+            memcpy(reinterpret_cast<void*>(0x14049c3cf), noop, sizeof(noop));
+            patch_applied = true;
+         }
+         
+         // set
+         auto rm = MemoryHack::ptr_RenderManagerLite(); ASSERT(rm);
+         auto r = rm->render; ASSERT(r);
+         auto d = r->data; ASSERT(d);
+
+         d->draw_mode = static_cast<int>(mode);
+      }
+   }
+
+   void OnDLLMainLate(DWORD ul_reason_for_call)
+   {
+      if (ul_reason_for_call != DLL_PROCESS_ATTACH) return;
+      if (Installation::DLLs::RenderWhilePaused) return;
+
+      Patch::FirstTime();
+   }
+
+   void OnLoad()
+   {
+      UserConfigGet(reshadesave_draw_when_imgui, draw_when_imgui);
+   }
+
+   void OnPresent(DeviceData& device_data)
+   {
+      // unpatched
+      [[likely]] if (Installation::DLLs::RenderWhilePaused || !MemoryHack::IsPausedInPV())
+      {
+         Patch::Apply(Unpatched);
+         return;
+      }
+
+      // parse
+      Mode desired_mode = Unpatched;
+
+      #if DEVELOPMENT
+         if (trace_count > 0) desired_mode = DrawAndSaveToPauseTex; // Frame Capture override
+      #endif
+      
+      if (token_imgui) desired_mode = DrawAndSaveToPauseTex; // ImGui override
+      token_imgui = false; // consume
+      
+      if (Camera::DrawModeHandler_IsRequireDraw() && !PS4Blur::IsAccumulateComplete()) desired_mode = DrawAndSaveToPauseTex; // TAA override
+      
+      // apply
+      Patch::Apply(desired_mode);
+   }
+
+   void OnImGui()
+   {
+      token_imgui = draw_when_imgui; // grant
+
+      ImGui::PushID("###DrawModeHandler");
+      if (DrawCollapsingHeaderEnabledColored("Draw Mode Handler", Patch::patch_applied))
+      {
+         auto rm = MemoryHack::ptr_RenderManagerLite(); ASSERT(rm);
+         auto r = rm->render; ASSERT(r);
+         auto d = r->data; ASSERT(d);
+         
+         DrawColoredSubHeader("Overrides if the game should draw scene.");
+         ImGui::BeginDisabled(Installation::DLLs::RenderWhilePaused);
+         
+         if (ImGui::Checkbox("Luma Tab", &draw_when_imgui))
+            UserConfigSet(reshadesave_draw_when_imgui, draw_when_imgui);
+         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Force the game to draw if the Luma tab is open.");
+
+         if (UserSettingsMisc::imgui_show_advanced)
+         {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1.f));
+            ImGui::BulletText("Current: %s", ModeToString(static_cast<Mode>(d->draw_mode)));
+            ImGui::PopStyleColor();
+         }
+         
+         ImGui::EndDisabled();
+
+         if (!Installation::DLLs::RenderWhilePaused)
+         {
+            ImGui::BulletText("Inspired by:"); ImGui::SameLine();
+            if (ImGui::Button("Render While Paused by mok244 (GameBanana)")) OpenURL("https://gamebanana.com/mods/571095");
+         }
+         else
+         {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 1.0f, 0.5f, 1.f));
+            ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Currently controlled by Render While Paused.");
+            ImGui::PopStyleColor();
+         }
+
+      }
+      ImGui::PopID();
+   }
+}
+
 namespace RenderTracker // partial
 {
    void OnPushDescriptors(reshade::api::command_list* cmd_list, reshade::api::shader_stage stages, reshade::api::pipeline_layout layout, uint32_t layout_param, const reshade::api::descriptor_table_update& update)
@@ -9696,28 +9893,28 @@ namespace RenderTracker // partial
             break;
       }
 
-      // is_drawing_main_color_3d // TODO: capture ID3DUserDefinedAnnotation::BeginEvent() & ID3DUserDefinedAnnotation::EndEvent()
-      if (IsMainColorBeingOrHasBeenDrawnTo())
-      {
-         // check by RTV & DSV use
-         ComPtr<ID3D11RenderTargetView> rtv;
-         ComPtr<ID3D11DepthStencilView> dsv;
-         native_device_context->OMGetRenderTargets(1, rtv.put(), dsv.put());
-         
-         if (rtv && dsv)
-         {
-            ComPtr<ID3D11Resource> rtv_res;
-            rtv->GetResource(rtv_res.put());
-            ComPtr<ID3D11Resource> dsv_res;
-            dsv->GetResource(dsv_res.put());
-            
-            if (rtv_res.get() == res_main_color.get() && dsv_res.get() == res_main_depth.get())
-               is_drawing_main_color_3d = true;
-         }
-      }
+      // // is_drawing_main_color_3d // TODO: capture ID3DUserDefinedAnnotation::BeginEvent() & ID3DUserDefinedAnnotation::EndEvent()
+      // if (IsMainColorBeingOrHasBeenDrawnTo())
+      // {
+      //    // check by RTV & DSV use
+      //    ComPtr<ID3D11RenderTargetView> rtv;
+      //    ComPtr<ID3D11DepthStencilView> dsv;
+      //    native_device_context->OMGetRenderTargets(1, rtv.put(), dsv.put());
+      //    
+      //    if (rtv && dsv)
+      //    {
+      //       ComPtr<ID3D11Resource> rtv_res;
+      //       rtv->GetResource(rtv_res.put());
+      //       ComPtr<ID3D11Resource> dsv_res;
+      //       dsv->GetResource(dsv_res.put());
+      //       
+      //       if (rtv_res.get() == res_main_color.get() && dsv_res.get() == res_main_depth.get())
+      //          is_drawing_main_color_3d = true;
+      //    }
+      // }
 
       // is_drawn_npr_contour
-      if (IsMainColorBeingOrHasBeenDrawnTo() && (ps == ShaderHashesLists::NPRContour0 || ps == ShaderHashesLists::NPRContour1))
+      if (ps == ShaderHashesLists::NPRContour0 || ps == ShaderHashesLists::NPRContour1)
       {
          ASSERT_MSG(!is_drawn_npr_contour, "RenderTracker: Unexpected, is_drawn_npr_contour already true!");
          is_drawn_npr_contour = true;
@@ -9779,10 +9976,10 @@ namespace RenderTracker // partial
       return result;
    }
 
-   void OnDLLMainAttachEarly(HMODULE hModule)
-   {
-      Passes::OnDLLMainAttachEarly();
-   }
+   // void OnDLLMainAttachEarly(HMODULE hModule)
+   // {
+   //    Passes::OnDLLMainAttachEarly();
+   // }
    
    void OnDLLMainAfterCore(DWORD ul_reason_for_call)
    {
@@ -10140,6 +10337,7 @@ public:
       default_luma_global_game_settings.SSSRadius = cb_luma_global_settings.GameSettings.SSSRadius = 1.f;
       default_luma_global_game_settings.SSSEyeDodge = cb_luma_global_settings.GameSettings.SSSEyeDodge = 0.5f;
       default_luma_global_game_settings.SkinSpecular = cb_luma_global_settings.GameSettings.SkinSpecular = 1.f;
+      default_luma_global_game_settings.SkinSpecularNPRWithSSS = cb_luma_global_settings.GameSettings.SkinSpecularNPRWithSSS = 1.f;
 
       default_luma_global_game_settings.FrameBlendRatio = cb_luma_global_settings.GameSettings.FrameBlendRatio = 0.33f;
 
@@ -10479,6 +10677,7 @@ public:
       ShadowMap::OnPresent();
       DuplicateWorldReflections::OnPresent();
       PictureInPicture::OnPresent();
+      DrawModeHandler::OnPresent(device_data);
       // TimerTimestamp::OnPresent();
 
       // reset TonemapInfo
@@ -10565,6 +10764,7 @@ public:
       UserConfigGet("SSSRadius", cb_luma_global_settings.GameSettings.SSSRadius);
       UserConfigGet("SSSEyeDodge", cb_luma_global_settings.GameSettings.SSSEyeDodge);
       UserConfigGet("SkinSpecular", cb_luma_global_settings.GameSettings.SkinSpecular);
+      UserConfigGet("SkinSpecular", cb_luma_global_settings.GameSettings.SkinSpecularNPRWithSSS);
       
       UserConfigGet("FrameBlendRatio", cb_luma_global_settings.GameSettings.FrameBlendRatio);
       
@@ -10601,6 +10801,7 @@ public:
       DuplicateWorldReflections::OnLoad(runtime);
       PictureInPicture::OnLoad(runtime);
       LUTBiasCached::OnLoad();
+      DrawModeHandler::OnLoad();
    }
 
    void OnShaderDefinesChanged()
@@ -10723,38 +10924,35 @@ public:
          ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Requires MLAA selected in graphics settings!");
          ImGui::PopStyleColor();
 
-         if (cb_luma_global_settings.DisplayMode == DisplayModeType::HDR)
+         ImGui::BeginDisabled(cb_luma_global_settings.DisplayMode != DisplayModeType::HDR);
          {
             ImGui::NewLine();
             DrawColoredSubHeader("HDR: Brightness presets.");
             if (ImGui::Button("Dark Unclipping @ 400")) UserPresets::HDR::Apply(400, 250); ImGui::SameLine();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The most headroom this game can handle before lighting looks inconsistent.");
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Comfortably dark with maybe too much headroom.");
 
              if (ImGui::Button("Reduced Clipping @ 400")) UserPresets::HDR::Apply(400, 300); ImGui::SameLine();
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("More headroom, but still some clipping for stuff that doesn't deserve to.");
 
-            if (ImGui::Button("SDR Grade @ 400")) UserPresets::HDR::Apply(400, 380); ImGui::SameLine();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Match SDR output and its heavy clipping (already reduced by new tonemapper rolloff) for maximum compatibility.");
+            //push button color green
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.3f, 0.2f, 1.f));
+            if (ImGui::Button("SDR Grade @ 400")) UserPresets::HDR::Apply(400, 380); 
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Expect heavy clipping (per-channel after luminance rolloff) for maximum compatibility.\n(This is what SDR users see if HDR tonemapper is allowed use.)");
             
-            if (ImGui::Button("Feels Like I'm There @ 600")) UserPresets::HDR::Apply(600, 380); ImGui::SameLine();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("The most headroom this game can handle before lighting looks inconsistent.");
+            if (ImGui::Button("\"Feels Like I'm There\" @ 600")) UserPresets::HDR::Apply(600, 380); ImGui::SameLine();
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("My best interpretation of the original grade extended to HDR.\nIt's just enough to reduce all undeserved clipping with accompanying highlights saturation restoration.");
+            ImGui::PopStyleColor();
            
-            if (ImGui::Button("Over the Limit @ 800")) UserPresets::HDR::Apply(600, 380); ImGui::SameLine();
+            if (ImGui::Button("Pushing It @ 800")) UserPresets::HDR::Apply(800, 380);
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Red and blues are obviously glowing.");
          }
+         ImGui::EndDisabled();
          
          ImGui::NewLine();
          DrawColoredSubHeader("PS4: Enables gamma and frame blending seen on PS4.");
          if (ImGui::Button("Off (Arcade, PC, Other Consoles)")) UserPresets::PS4::Apply(false); ImGui::SameLine();
          if (ImGui::Button("On (PS4 Outlier)")) UserPresets::PS4::Apply(true);
-         ImGui::BulletText("Consider:"); ImGui::SameLine(); if (ImGui::Button("Future Tone UI by CoolChar (GameBanana)")) OpenURL("https://gamebanana.com/mods/471147");
-         
-         if (!Installation::DLLs::RenderWhilePaused)
-         {
-            ImGui::NewLine();
-            DrawColoredSubHeader("If you wish to tinker, consider:");
-            if (ImGui::Button("Render While Paused by mok244 (GameBanana)")) OpenURL("https://gamebanana.com/mods/571095");
-         }
+         if (!Installation::DLLs::ps4) {ImGui::BulletText("Consider:"); ImGui::SameLine(); if (ImGui::Button("Future Tone UI by CoolChar (GameBanana)")) OpenURL("https://gamebanana.com/mods/471147");}
       }
 
       ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
@@ -10769,7 +10967,7 @@ public:
          bool is_draw_settings = true;
          if (HighFPS::has_high_frame_rate_mod)
          {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.4f, 1.f, 0.4f, 1.f));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 1.f, 0.5f, 1.f));
             ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("\"HighFrameRate.dll\" detected.");
             ImGui::PopStyleColor();
 
@@ -11043,6 +11241,10 @@ public:
          if (is_disabled) ImGui::EndDisabled();
       }
 
+      // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
+      
+      DrawModeHandler::OnImGui();
+
       ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
 
       ImGui::PushID("###XeGTAO");
@@ -11059,10 +11261,10 @@ public:
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
             ImGui::SetTooltip("Insert Intel's implementation of Ground Truth Ambient Occlusion (XeGTAO).\n\nDebuting in Call of Duty: Black Ops 3 (or Advanced Warfare?),\nit's a screen space AO solution estimating path tracing level quality at a fraction of the cost.\n\nHere, the pass is inserted before transparency rendering & post FX, so no overlapping like generic ReShade FX solutions.\n(Please report if otherwise, especially concerning mod support.)");
 
-         if (ImGui::Checkbox("Disallow MegaMix", &XeGTAO::disallow_for_npr))
+         if (ImGui::Checkbox("Disallow NPR", &XeGTAO::disallow_for_npr))
             UserConfigSet(XeGTAO::reshadesave_disallow_for_npr, XeGTAO::disallow_for_npr);
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
-            ImGui::SetTooltip("When MegaMix NPR detected, this will not draw.\n\n(This doesn't discern the style of a scene, e.g. \"Two-Faced Lovers\".\nAll 3D is indiscriminately treated as an occluder.)");
+            ImGui::SetTooltip("When NPR (toon lighting and contour) detected, this will not draw.\n\n(This doesn't discern the style of a scene, e.g. \"Two-Faced Lovers\".\nAll 3D is indiscriminately treated as an occluder.)");
          
          ImGui::NewLine();
          DrawColoredSubHeader("Parameters");
@@ -11153,7 +11355,7 @@ public:
       ImGui::PushID("###SSS");
       if (DrawCollapsingHeaderEnabledColored("Characters", SSS::enabled))
       {
-         DrawColoredSubHeader("FutureTone Sub-Surface Scattering (SSS): Simulating glow from light scattering under skin.");
+         DrawColoredSubHeader("Sub-Surface Scattering (SSS): Simulating glow from light scattering under skin.");
 
          // enabled checkbox
          if (ImGui::Checkbox("Full Resolution", &SSS::enabled))
@@ -11169,11 +11371,6 @@ public:
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Reduce SSS for eyes to stop letting them look bloodshot.");
          DrawResetButton(cb_luma_global_settings.GameSettings.SSSEyeDodge, default_luma_global_game_settings.SSSEyeDodge, "SSSEyeDodge", runtime);
          ImGui::EndDisabled();
-         
-         if (ImGui::SliderFloat("Skin Specular", &cb_luma_global_settings.GameSettings.SkinSpecular, 0.f, 2.f))
-            UserConfigSet("SkinSpecular", cb_luma_global_settings.GameSettings.SkinSpecular);
-         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Specular intensity.");
-         DrawResetButton(cb_luma_global_settings.GameSettings.SkinSpecular, default_luma_global_game_settings.SkinSpecular, "SkinSpecular", runtime);
 
          if (UserSettingsMisc::imgui_show_advanced)
          {
@@ -11192,7 +11389,20 @@ public:
          }
 
          ImGui::NewLine();
-         DrawColoredSubHeader("MegaMix Contour: Added edges mimicking drawn art.");
+         DrawColoredSubHeader("Skin Specular: Oiliness/Shininess");
+
+         if (ImGui::SliderFloat("PBR w/ SSS", &cb_luma_global_settings.GameSettings.SkinSpecular, 0.f, 2.f))
+            UserConfigSet("SkinSpecular", cb_luma_global_settings.GameSettings.SkinSpecular);
+         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Multiplier applies when normal Future Tone PBR.");
+         DrawResetButton(cb_luma_global_settings.GameSettings.SkinSpecular, default_luma_global_game_settings.SkinSpecular, "SkinSpecular", runtime);
+
+         if (ImGui::SliderFloat("NPR w/ SSS", &cb_luma_global_settings.GameSettings.SkinSpecularNPRWithSSS, 0.f, 2.f))
+            UserConfigSet("SkinSpecularNPRWithSSS", cb_luma_global_settings.GameSettings.SkinSpecularNPRWithSSS);
+         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Multiplier applies when Future Tone style is selected but PV forces toon shading NPR.");
+         DrawResetButton(cb_luma_global_settings.GameSettings.SkinSpecularNPRWithSSS, default_luma_global_game_settings.SkinSpecularNPRWithSSS, "SkinSpecularNPRWithSSS", runtime);
+         
+         ImGui::NewLine();
+         DrawColoredSubHeader("NPR Contour: Added edges mimicking drawn art.");
          
          if (ImGui::SliderFloat("Strength", &cb_luma_global_settings.GameSettings.NPRContourStrength, 0.f, 2.f))
             UserConfigSet("NPRContourStrength", cb_luma_global_settings.GameSettings.NPRContourStrength);
@@ -11498,42 +11708,39 @@ public:
 
          ImGui::NewLine();
          DrawColoredSubHeader("Super Sampling (SSAA): Bruteforce higher internal resolution.");
+         
+         static bool override_ssaa_prev = SSAA::override_ssaa;
+         
+         if (!Installation::DLLs::SSAAEnable && !SSAA::enabled)
+            if (ImGui::Button("Download SSAA Enabled by korenkonder (GitHub)"))
+               OpenURL("https://github.com/korenkonder/MMPlusMods/releases#release-SSAAEnable-1.03");
 
-         if (DEVELOPMENT && !Installation::DLLs::SSAAEnabled)
+         if (!Installation::DLLs::SSAAEnable && (UserSettingsMisc::imgui_show_advanced || override_ssaa_prev))
          {
-            static bool override_ssaa_prev = SSAA::override_ssaa;
-            
-            if (ImGui::Checkbox("Enable", &SSAA::override_ssaa))
+            if (ImGui::Checkbox("Enable (Restart Required)", &SSAA::override_ssaa))
                UserConfigSet(SSAA::reshadesave_override_ssaa, SSAA::override_ssaa);
+            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+               ImGui::SetTooltip("This is the exact same hack as korenkonder\nChoose your preferred method (though it may be best to use korenkonder to show support)!");
             
-            if (override_ssaa_prev != SSAA::override_ssaa)
-            {
-               ImGui::SameLine();
-               if (ImGui::Button("Restart Game"))
-                  Installation::RestartProcess();
-            }
-         }
-         else
-         {
-            if (!Installation::DLLs::SSAAEnabled)
-            {
-               if (ImGui::Button("Download SSAA Enabled by korenkonder")) OpenURL("https://github.com/korenkonder/MMPlusMods/releases#release-SSAAEnable-1.03");
-            }
-            else
-            {
-               ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1.f));
-               ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Enabled! (%dx%d)", RenderTracker::res_main_color_size.x,  RenderTracker::res_main_color_size.y);
-               ImGui::PopStyleColor();
-            }
+            // if (override_ssaa_prev != SSAA::override_ssaa)
+            // {
+            //    ImGui::SameLine();
+            //    if (ImGui::Button("Restart Game"))
+            //       Installation::RestartProcess();
+            // }
          }
          
-         if (!SSAA::enabled) ImGui::BeginDisabled();
+         ImGui::BeginDisabled(!SSAA::enabled);
+         ShaderDefineInfo::UIDropDown(ShaderDefineInfo::CUSTOM_SSAA_FILTER, "Filter", { "Bilinear (Vanilla, Wasteful/Crude)", "Box (Average of 4 Inner Pixels)", "Mitchell-Netravali (4x4, Overkill?)" }, "The filter used to downsample.");
+         ImGui::EndDisabled();
+
+         if (SSAA::enabled)
          {
-            ShaderDefineInfo::UIDropDown(ShaderDefineInfo::CUSTOM_SSAA_FILTER, "Filter", { "Bilinear (Vanilla, Wasteful/Crude)", "Box (Average of 4 Inner Pixels)", "Mitchell-Netravali (4x4, Overkill?)" }, "The filter used to downsample.");
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 1.0f, 0.5f, 1.f));
+            ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Enabled! (%dx%d)", RenderTracker::res_main_color_size.x,  RenderTracker::res_main_color_size.y);
+            ImGui::PopStyleColor();
          }
-         if (!SSAA::enabled) ImGui::EndDisabled();
-
-
+         
          ImGui::NewLine();
          DrawColoredSubHeader("Multisample (MSAA): One color sample is resolved by multiple depth samples detecting spatial edges.");
 
@@ -11603,14 +11810,6 @@ public:
             ImGui::SameLine();
             if (ImGui::Button("nvngx_dlss.dll (TechPowerUp)")) OpenURL("https://www.techpowerup.com/download/nvidia-dlss-dll/");
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Download latest and put dll file next to the game's exe.");
-         }
-         if (!Installation::DLLs::RenderWhilePaused)
-         {
-            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.5f, 0.5f, 1.f));
-            ImGui::BulletText("Requires:");
-            ImGui::PopStyleColor();
-            ImGui::SameLine();
-            if (ImGui::Button("Render While Paused by mok244 (GameBanana)")) OpenURL("https://gamebanana.com/mods/571095");
          }
          if (UserSettingsMisc::imgui_show_advanced)
          {
@@ -11938,10 +12137,10 @@ public:
             LUTBiasCached::ForceDirty();
          }
          if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Multiplier, increase to widen the saturation skewed bell curve / band pass filter, reducing blowout.");
-         DrawResetButton(LUTBiasCached::saturate_power, LUTBiasCached::saturate_power_def, LUTBiasCached::reshadesave_saturate_power, runtime);
+         if (DrawResetButton(LUTBiasCached::saturate_power, LUTBiasCached::saturate_power_def, LUTBiasCached::reshadesave_saturate_power, runtime)) LUTBiasCached::ForceDirty();
 
          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1.f));
-         if (!is_sdr) ImGui::BulletText("Increases with HDR stops.");
+         if (!is_sdr) ImGui::BulletText("Already increasing alongside HDR stops.");
          ImGui::PopStyleColor();
 
          #if DEVELOPMENT
@@ -11962,6 +12161,7 @@ public:
             ImGui::InputFloat("rndr::Render::Data->lut_scale", &d->lut_scale);
             ImGui::InputInt("rndr::Render->saturate_power", &r->saturate_power);
             ImGui::InputFloat("rndr::Render->saturate_coeff", &r->saturate_coeff[r->saturate_select]);
+            if (ImGui::Button("MMPlusMods render_manager.hpp by korenkonder")) OpenURL("https://github.com/korenkonder/MMPlusMods/blob/master/src/MMPlusModsShared/render_manager.hpp");
          }
       }
       ImGui::PopID();
@@ -12636,9 +12836,6 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
       force_borderless = false;
 
       // event: early
-      Installation::OnDLLMainAttachEarly(hModule);
-      MemoryHack::OnDLLMainAttachEarly(hModule);
-      RenderTracker::OnDLLMainAttachEarly(hModule); 
       OutputHandling::OnDLLMainAttachEarly(); // chooses swapchain upgrade
 
       // texture upgrade
@@ -12662,10 +12859,11 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 
    // event: late
    RenderTracker::OnDLLMainAfterCore(ul_reason_for_call);
-   Installation::OnDLLMainLate(ul_reason_for_call);
+   Installation::OnDLLMainLate(hModule, ul_reason_for_call);
    Camera::OnDLLMainLate(hModule, ul_reason_for_call);
    SSAA::OnDLLMainLate(hModule, ul_reason_for_call);
    LUTBiasCached::OnDLLMainLate(ul_reason_for_call);
+   DrawModeHandler::OnDLLMainLate(ul_reason_for_call);
 
    return TRUE;
 } 

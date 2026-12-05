@@ -366,7 +366,7 @@ void main(
   o5.w = r0.y + r0.z;
   o5.xyz = float3(0,0,0);
 
-  // Subsurface scattering calculations
+  // Subsurface scattering calculations idk
   r0.y = r2.w * r2.w;
   r0.y = r0.y * r0.y + r2.w;
   r0.x = r0.y * r0.x;

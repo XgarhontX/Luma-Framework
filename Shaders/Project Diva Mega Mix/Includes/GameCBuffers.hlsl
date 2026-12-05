@@ -100,7 +100,7 @@ namespace CB
 
       float UITransparency;
       float RCAS;
-      float p2;
+      float SkinSpecularNPRWithSSS; // TODO: SkinSpecular can be updated to swap in this value when NPR SSS
       float p3;
    };
    
