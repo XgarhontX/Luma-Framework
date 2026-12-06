@@ -11,21 +11,26 @@
 #include "..\..\Core\core.hpp"
 
 #include <detours/detours.h>
-#include <stack>
+// #include <stack>
 #pragma comment(lib, "urlmon.lib") // TODO: safe for PR?
 
-#define INCLUDE_MMPLUSMODSSHARED 0
+#if DEVELOPMENT
+   #define INCLUDE_MMPLUSMODSSHARED 1
+#endif
+
 #if INCLUDE_MMPLUSMODSSHARED
-#ifdef min
-#undef min
-#endif
-#ifdef max
-#undef max
-#endif
-// https://github.com/korenkonder/MMPlusMods/tree/master
-#include ".\MMPlusModsShared\render_manager.hpp"
-#define min(a,b) (((a) < (b)) ? (a) : (b))
-#define max(a,b) (((a) > (b)) ? (a) : (b))
+   #ifdef min
+      #undef min
+   #endif
+   #ifdef max
+      #undef max
+   #endif
+
+   // https://github.com/korenkonder/MMPlusMods/tree/master
+   #include ".\MMPlusModsShared\render_manager.hpp"
+   
+   #define min(a,b) (((a) < (b)) ? (a) : (b))
+   #define max(a,b) (((a) > (b)) ? (a) : (b))
 #endif
 
 namespace
@@ -234,6 +239,7 @@ namespace Installation // support for mod manager's config.toml
       HMODULE HighFrameRate;
       HMODULE ps4; // PS4 FT UI
       HMODULE zzz_display_commander_megamix;
+      HMODULE MegaMixPlusFix; // ultrawide
       
       void Detect()
       {
@@ -244,6 +250,7 @@ namespace Installation // support for mod manager's config.toml
          if (!HighFrameRate) HighFrameRate = GetModuleHandleA("HighFrameRate.dll");
          if (!ps4) ps4 = GetModuleHandleA("ps4.dll");
          if (!zzz_display_commander_megamix) zzz_display_commander_megamix = GetModuleHandleA("zzz_display_commander_megamix.addon64");
+         if (!MegaMixPlusFix) MegaMixPlusFix = GetModuleHandleA("MegaMixPlusFix.asi");
       }
       
       void Log()
@@ -256,11 +263,13 @@ namespace Installation // support for mod manager's config.toml
          LogMessage(3, std::format("Installation: HighFrameRate.dll {}", HMODULEToString(HighFrameRate)).c_str());
          LogMessage(3, std::format("Installation: ps4.dll {}", HMODULEToString(ps4)).c_str());
          LogMessage(3, std::format("Installation: zzz_display_commander_megamix.addon64 {}", HMODULEToString(zzz_display_commander_megamix)).c_str());
+         LogMessage(3, std::format("Installation: MegaMixPlusFix.asi {}", HMODULEToString(MegaMixPlusFix)).c_str());
       }
 
       void OnDLLMainAttachLate(HMODULE hModule)
       {
          Detect();
+         Log();
       }
 
       void OnInitSwapchain(int change_count)
@@ -441,7 +450,7 @@ namespace MemoryHack
       FIELD(RenderDataLite*, data,              0x1940);
    };
    union RenderManagerLite {
-      FIELD(RenderLite*, render, 0x30);
+      FIELD(RenderLite*, render, 0x30); // TODO: also base + 0x1758300
    };
    __forceinline RenderManagerLite* ptr_RenderManagerLite() {return std::bit_cast<RenderManagerLite*>(base_game + 0x17582D0);}
    
@@ -624,7 +633,7 @@ namespace MemoryHack
          if (ImGui::CheckboxFlags("field_1590 flags", &field_1590, 1)) rm.field_1590 = field_1590;
 
          DrawColoredSubHeader("Render");
-         rndr::Render& r = *rm.render; // +0x1758300
+         rndr::Render& r = *rm.render; // base + 0x1758300
          
          // int32_t downsample_count; // 0x0000
          ImGui::InputInt("downsample_count", &r.downsample_count);
@@ -1640,6 +1649,38 @@ namespace TonemapInfo
 namespace OutputHandling
 {
    constexpr const char* Luma_MegaMix_ToSwapchain = "Luma_MegaMix_ToSwapchain"; // file name & shader variant
+   
+   constexpr const char* flag_10 = "Luma_Output10";
+   constexpr const char* flag_8 = "Luma_Output8";
+   bool HasFlag10()
+   {
+      static int8_t cached = -1;
+      [[unlikely]] if (cached == -1) cached = std::filesystem::exists(flag_10) ? 1 : 0;
+      return cached == 1;
+   }
+   bool HasFlag8()
+   {
+      static int8_t cached = -1;
+      [[unlikely]] if (cached == -1) cached = std::filesystem::exists(flag_8) ? 1 : 0;
+      return cached == 1;
+   }
+   bool ChangeFlag8(bool write) // ret: is success
+   {
+      std::error_code ec;
+      if (write)
+      {
+         if (!std::filesystem::exists(flag_8, ec))
+         {
+            auto of = std::ofstream{flag_8};
+            of.close();
+         }
+      }
+      else
+      {
+         std::filesystem::remove(flag_8, ec);
+      }
+      return ec.value() == 0;
+   }
 
    bool IsSCRGB() { return swapchain_upgrade_type == SwapchainUpgradeType::scRGB; }
    bool IsHDR10() { return swapchain_upgrade_type == SwapchainUpgradeType::HDR10; }
@@ -1652,13 +1693,13 @@ namespace OutputHandling
       swapchain_format_upgrade_type  = TextureFormatUpgradesType::AllowedEnabled;
 
       // SDR rgba8
-      if (std::filesystem::exists("Luma_Output8"))
+      if (HasFlag8())
       {
          swapchain_upgrade_type         = SwapchainUpgradeType::None;
          swapchain_format_upgrade_type  = TextureFormatUpgradesType::None;
       }
       // HDR10 rgb10a2
-      else if (std::filesystem::exists("Luma_Output10") || !DEVELOPMENT)
+      else if (HasFlag10() || !DEVELOPMENT)
       {
          swapchain_upgrade_type         = SwapchainUpgradeType::HDR10;
          swapchain_format_upgrade_type  = TextureFormatUpgradesType::AllowedEnabled;
@@ -9806,6 +9847,123 @@ namespace DrawModeHandler // inspired by RenderWhilePaused https://gamebanana.co
    }
 }
 
+namespace ExactResolution
+{
+   constexpr const char* reshadesave_apply_on_launch = "ExactResolutionApplyOnLaunch";
+   bool apply_on_launch = true;
+
+   bool IsExact16x9(uint2 r)
+   {
+      return r.x * 9 == r.y * 16;
+   }
+
+   bool IsMultipleOf16(uint2 r)
+   {
+      return (r.x % 16 == 0) && (r.y % 16 == 0);
+   }
+
+   namespace Patch
+   {
+      enum State : int8_t
+      {
+         Error = -1,
+         Unpatched = 0,
+         Patched = 1,
+      };
+      State state = Unpatched;
+      
+      // 1404a20ca    74 05    JZ   LAB_1404a20d1 (if not ssaa mode, force multiple of 16) 
+      constexpr byte orig[] = { 0x74, 0x05 }; 
+      constexpr byte patch[] = { 0x90, 0x90 }; // noop
+      constexpr uintptr_t location = MemoryHack::base_game + 0x04a20ca;
+      
+      void Apply(bool is_apply)
+      {
+         // gatekeep
+         if (state == Error) return;
+         if (is_apply && state == Patched) return;
+         if (!is_apply && state == Unpatched) return;
+
+         // log
+         LogMessage(3, std::format("ExactResolution: {} at {:#X}", is_apply ? "Patching" : "Unpatching", location).c_str());
+
+         // apply if changed
+         DWORD old_protect; VirtualProtect(reinterpret_cast<void*>(location), sizeof(orig), PAGE_EXECUTE_READWRITE, &old_protect);
+
+         memcpy(reinterpret_cast<void*>(location), is_apply ? patch : orig, sizeof(orig));
+         state = is_apply ? Patched : Unpatched;
+
+         DWORD temp; VirtualProtect(reinterpret_cast<void*>(location), sizeof(orig), old_protect, &temp);
+      }
+      
+      void FirstTime()
+      {
+         // check bytes
+         DWORD old_protect; VirtualProtect(reinterpret_cast<void*>(0x1404a20ca), sizeof(orig), PAGE_EXECUTE_READWRITE, &old_protect);
+         if (memcmp(reinterpret_cast<void*>(0x1404a20ca), orig, sizeof(orig)) != 0) state = Error;
+         DWORD temp; VirtualProtect(reinterpret_cast<void*>(0x1404a20ca), sizeof(orig), old_protect, &temp);
+
+         // apply if user enabled
+         if (state != Error && apply_on_launch) Apply(true);
+      }
+   }
+
+   void OnLoad()
+   {
+      UserConfigGet(reshadesave_apply_on_launch, apply_on_launch);
+   }
+
+   void OnDLLMainLate(DWORD ul_reason_for_call)
+   {
+      if (ul_reason_for_call != DLL_PROCESS_ATTACH) return;
+      Patch::FirstTime();
+   }
+
+   void OnImGui()
+   {
+      uint2 output_res = uint2(cb_luma_global_settings.SwapchainSize.x, cb_luma_global_settings.SwapchainSize.y);
+      bool is_swapchain_16x9 = IsExact16x9(output_res);
+      
+      ImGui::PushID("###ExactResolution");
+      if (DrawCollapsingHeaderEnabledColored("Exact Resolution", Patch::state == Patch::Patched, false))
+      {
+         DrawColoredSubHeader("Removes the \"multiple of 16\" requirement for render resolution.");
+
+         ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("(e.g. 1920x1088 render is mismatched with 1920x1080 output.)");
+         
+         if (ImGui::Checkbox("Apply on Launch", &apply_on_launch)) UserConfigSet(reshadesave_apply_on_launch, apply_on_launch);
+         if (ImGui::IsItemHovered()) ImGui::SetTooltip("The game will be patched on launch.");
+
+         if (Patch::state == Patch::Error)
+         {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.5f, 0.5f, 1.f));
+            ImGui::BulletText("Error: Unexpected bytes at patch location!");
+            ImGui::PopStyleColor();
+         }
+         else
+         {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 1.0f, 0.5f, 1.f));
+
+            ImGui::BulletText(!IsMultipleOf16(output_res) ?
+               "This patch is applicable to your resolution!" :
+               "Your resolution is already good!\n(No harm leaving patch enabled.)");
+
+            ImGui::PopStyleColor();
+         }
+         
+         if (!is_swapchain_16x9 && !Installation::DLLs::MegaMixPlusFix)
+         {
+            ImGui::NewLine();
+            DrawColoredSubHeader("Ultrawide");
+            
+            ImGui::BulletText("Consider:"); ImGui::SameLine();
+            if (ImGui::Button("MegaMixPlusFix by Lyall (GitHub)")) OpenURL("https://github.com/Lyall/MegaMixPlusFix");
+         }
+      }
+      ImGui::PopID();
+   }
+}
+
 namespace RenderTracker // partial
 {
    void OnPushDescriptors(reshade::api::command_list* cmd_list, reshade::api::shader_stage stages, reshade::api::pipeline_layout layout, uint32_t layout_param, const reshade::api::descriptor_table_update& update)
@@ -10800,6 +10958,7 @@ public:
       PictureInPicture::OnLoad(runtime);
       LUTBiasCached::OnLoad();
       DrawModeHandler::OnLoad();
+      ExactResolution::OnLoad();
    }
 
    void OnShaderDefinesChanged()
@@ -10815,7 +10974,12 @@ public:
 
       //CUSTOM_SDR sync
       bool is_sdr = cb_luma_global_settings.DisplayMode != DisplayModeType::HDR;
-      ShaderDefineInfo::Set(ShaderDefineInfo::CUSTOM_SDR_1, is_sdr ? 1 : 0);
+      if (!is_sdr && OutputHandling::IsSDR8bit()) // don't allow HDR if can't
+      {
+         cb_luma_global_settings.DisplayMode = DisplayModeType::SDR;
+         is_sdr = true;
+      }
+      ShaderDefineInfo::Set(ShaderDefineInfo::CUSTOM_SDR_1, is_sdr);
 
       //SWAPCHAIN_TEST_USER_PEAK
       {
@@ -10867,6 +11031,14 @@ public:
          // device data shaders loaded
          ImGui::BulletText("Replacement Shaders: %d", CountFileClones(device_data));
          
+         ImGui::PopStyleColor();
+      }
+
+      // Force SDR mode
+      if (OutputHandling::IsSDR8bit())
+      {
+         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 0.5f, 1.f));
+         ImGui::BulletText("Force 8-bit SDR Mode");
          ImGui::PopStyleColor();
       }
       
@@ -10933,7 +11105,7 @@ public:
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("More headroom, but still some clipping for stuff that doesn't deserve to.");
 
             //push button color green
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.2f, 0.3f, 0.2f, 1.f));
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.0f, 0.5f, 0.5f, 1));
             if (ImGui::Button("SDR Grade @ 400")) UserPresets::HDR::Apply(400, 380); 
             if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Expect heavy clipping (per-channel after luminance rolloff) for maximum compatibility.\n(This is what SDR users see if HDR tonemapper is allowed use.)");
             
@@ -11242,6 +11414,10 @@ public:
       // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
       
       DrawModeHandler::OnImGui();
+      
+      // ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
+
+      ExactResolution::OnImGui();
 
       ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
 
@@ -11710,7 +11886,7 @@ public:
          static bool override_ssaa_prev = SSAA::override_ssaa;
          
          if (!Installation::DLLs::SSAAEnable && !SSAA::enabled)
-            if (ImGui::Button("Download SSAA Enabled by korenkonder (GitHub)"))
+            if (ImGui::Button("SSAA Enable by korenkonder (GitHub)"))
                OpenURL("https://github.com/korenkonder/MMPlusMods/releases#release-SSAAEnable-1.03");
 
          if (!Installation::DLLs::SSAAEnable && (UserSettingsMisc::imgui_show_advanced || override_ssaa_prev))
@@ -12134,7 +12310,7 @@ public:
             UserConfigSet(LUTBiasCached::reshadesave_saturate_power, LUTBiasCached::saturate_power);
             LUTBiasCached::ForceDirty();
          }
-         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Multiplier, increase to widen the saturation skewed bell curve / band pass filter, reducing blowout.");
+         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("Multiplier, increase to widen the saturation window/band, reducing blowout.");
          if (DrawResetButton(LUTBiasCached::saturate_power, LUTBiasCached::saturate_power_def, LUTBiasCached::reshadesave_saturate_power, runtime)) LUTBiasCached::ForceDirty();
 
          ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 0.5f, 0.5f, 1.f));
@@ -12697,6 +12873,33 @@ public:
       
       ImGui::Separator(); ////////////////////////////////////////////////////////////////////////////////////
 
+      if (ImGui::CollapsingHeader("Screen Recording Troubleshoot"))
+      {
+         DrawColoredSubHeader("Issue");
+         ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Default output is HDR10, accommodating both HDR and SDR use.");
+         ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Your OS presents it correctly, but screen recording may get confused, leading to washed out color.");
+
+         ImGui::NewLine();
+         DrawColoredSubHeader("Option 1: Force SDR Output");
+         ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("Force SDR 8-but output.");
+         static bool is_changed = false;
+         if (!is_changed)
+         {
+            if (ImGui::Button(std::format("{} flag file: \"{}\"", !OutputHandling::HasFlag8() ? "Write" : "Delete", OutputHandling::flag_8).c_str()))
+               is_changed = OutputHandling::ChangeFlag8(!OutputHandling::HasFlag8());
+         }
+         else
+         {
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(0.5f, 1.f, 0.5f, 1.f));
+            ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped(std::format("{} flag file, restart game to take effect.", !OutputHandling::HasFlag8() ? "Wrote" : "Deleted").c_str());
+            ImGui::PopStyleColor();
+         }
+
+         ImGui::NewLine();
+         DrawColoredSubHeader("Option 2: Configure to Record HDR");
+         ImGui::Bullet(); ImGui::SameLine(); ImGui::TextWrapped("OBS is my go-to for HDR10 PQ.\nSearch online for guides.");
+      }
+
       if (ImGui::CollapsingHeader("Update Instructions"))
       {
          DrawColoredSubHeader("Override files.");
@@ -12724,12 +12927,24 @@ public:
    void DrawImGuiDevSettings(DeviceData& device_data) override
    {
       ImGui::Separator();
+      
+      static ImVec4 color = ImVec4(0.5f, 0.5f, 0.5f, 1.f);
+      ImGui::ColorEdit4("color", &color.x);
+      auto s = std::format("({:.3f}, {:.3f}, {:.3f}, {:.3f})", color.x, color.y, color.z, color.w);
+      ImGui::InputText("color str", &s[0], s.size() + 1, ImGuiInputTextFlags_ReadOnly);
+      
+      ImGui::NewLine();
+      DrawColoredSubHeader("Header Very Cool");
+      
+      ImGui::PushStyleColor(ImGuiCol_Button, color);
+      ImGui::Button("Cool Button");
+      ImGui::PopStyleColor();
 
-      // // FUN_1402b7870(char param_1)
-      // using RandomFunction = void(__fastcall*)(char);
-      // static RandomFunction random_function = reinterpret_cast<RandomFunction>(MemoryHack::base_game + 0x02b7870);
-      if (ImGui::Button("Random Function Test 0")) SSAA::Hack::OriginalRenderInit(0, 0, 0, 0, 0); // TODO: del, this just crashes
-      if (ImGui::Button("Random Function Test 1")) SSAA::Hack::OriginalRenderInit(1, 0, 0, 0, 0);
+      if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("This is a cool button.");
+
+      ImGui::PushStyleColor(ImGuiCol_Text, color);
+      ImGui::BulletText("Text Very Cool");
+      ImGui::PopStyleColor();
    }
 #endif
    
@@ -12812,7 +13027,7 @@ public:
       ImGui::BulletText("MMPlusModsShared (memory addresses)");  ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/korenkonder/MMPlusMods/blob/master/src/MMPlusModsShared/render_manager.hpp");
       ImGui::PopID();
       
-      ImGui::PushID("###Display Commander");
+      ImGui::PushID("###SpecialK");
       ImGui::BulletText("SpecialK (memory addresses)"); ImGui::SameLine(); if (ImGui::Button("Open GitHub Link")) OpenURL("https://github.com/SpecialKO/SpecialK/blob/6fe51ee1eca4aee26a59e227ee5402ad3b55fcc0/src/plugins/unclassified.cpp#L1264");
       ImGui::PopID();
 
@@ -12856,12 +13071,14 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
    CoreMain(hModule, ul_reason_for_call, lpReserved);
 
    // event: late
+   if (ul_reason_for_call == DLL_PROCESS_ATTACH) LogMessage(3, "OnDllMainLate");
    RenderTracker::OnDLLMainAfterCore(ul_reason_for_call);
    Installation::OnDLLMainLate(hModule, ul_reason_for_call);
    Camera::OnDLLMainLate(hModule, ul_reason_for_call);
    SSAA::OnDLLMainLate(hModule, ul_reason_for_call);
    LUTBiasCached::OnDLLMainLate(ul_reason_for_call);
    DrawModeHandler::OnDLLMainLate(ul_reason_for_call);
+   ExactResolution::OnDLLMainLate(ul_reason_for_call);
 
    return TRUE;
 } 
