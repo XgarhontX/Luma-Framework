@@ -1767,8 +1767,9 @@ namespace ShaderHashesLists
    bool IsSSSSetupShader(uint32_t ps) { return ps == SSSSetup0 || ps == SSSSetup1; }
    constexpr uint32_t WaterWavesNormals0 = 0xE83D0A67;
    constexpr uint32_t GlassEyes = 0xDFD687E0; // (aka glass_eye_ps & glass_eyes_ps, 2 because paired VS can be diff)
-   constexpr uint32_t NPRContour0 = 0xD3B7A039; // after 3D is rendered
-   constexpr uint32_t NPRContour1 = 0x8E7027B5; // paired with SSS (rare, only Megpoid mod PVs)
+   constexpr uint32_t NPRContourEdgesNonSSS = 0xD3B7A039; // after 3D is rendered
+   constexpr uint32_t NPRContourEdgesSSS = 0x8E7027B5; // paired with SSS
+   constexpr uint32_t NPRContourResolve = 0x86E4A609; // after 3D is rendered
    constexpr uint32_t Blur4Tap = 0x4E2A88FE;
    constexpr uint32_t CopyWithMultiplier = 0x58A712B5;
    
@@ -3787,7 +3788,7 @@ namespace MSAA
             }
             
             // SPECIAL: NonSSS Contour Create Edges needs mask & depth
-            if (ps == 0xD3B7A039)
+            if (ps == ShaderHashesLists::NPRContourEdgesNonSSS)
             {
                // resolve both mask & depth (best to do prepass because ps samples multiple times)
                ASSERT_MSG(Resources::orig_rtv1 != nullptr, "MSAA::OnDrawOrDispatch() NonSSS Contour Create Edges ps without RTV1 prior");
@@ -3798,12 +3799,12 @@ namespace MSAA
             }
 
             // SPECIAL backtrack: Contour Resolve needs depth & rebind
-            if (ps == 0x86E4A609)
+            if (ps == ShaderHashesLists::NPRContourResolve)
             {
                // resolve
                if (!state_was_contour_no_sss_generate_last_draw) // redundant if previous already resolved depth
                {
-                  // ASSERT_MSG(RenderTracker::ps_prev == 0xF94D4A4A || RenderTracker::ps_prev == 0xD3B7A039, "MSAA::OnDrawOrDispatch() NPR Contour ps without sun_no_textured_ps prior"); // TODO: how is this erroring???
+                  // ASSERT_MSG(RenderTracker::ps_prev == 0xF94D4A4A || RenderTracker::ps_prev == ShaderHashesLists::NPRContourEdgesNonSSS, "MSAA::OnDrawOrDispatch() NPR Contour ps without sun_no_textured_ps prior"); // TODO: how is this erroring???
                   
                   // unbind SRV10 (main depth)
                   ComPtr<ID3D11ShaderResourceView> srv10;
@@ -5460,7 +5461,7 @@ namespace SSS
             }
 
             // NPR_Contour (legit unused by vanilla game. only like 2 PVs from Megpoid has this.)
-            if (ps == ShaderHashesLists::NPRContour1) // "nprcontour1" 
+            if (ps == ShaderHashesLists::NPRContourEdgesSSS) // "nprcontour1" 
             {
                // create new aux
                [[unlikely]] if (!current_item->new_aux_srv)
@@ -10034,7 +10035,7 @@ namespace RenderTracker // partial
          case SSSState_Unknown:
          {
             // depending on immediate subsequent ps of first main_color clear, we can determine if SSS is setup or skipped
-            static const std::unordered_set<uint32_t> sss_draw_shaders = { ShaderHashesLists::SSSSetup0, ShaderHashesLists::SSSSetup1, 0x26AF16B8, 0x8E7027B5 }; // setups, sprite simple, nprcontour1
+            static const std::unordered_set<uint32_t> sss_draw_shaders = { ShaderHashesLists::SSSSetup0, ShaderHashesLists::SSSSetup1, 0x26AF16B8, ShaderHashesLists::NPRContourEdgesSSS }; // setups, sprite simple, nprcontour1
             // ASSERT_MSG(ps != 0x54415551, "RenderTracker: Unexpected, SSS resolve 0x54415551 called before setup!"); // TODO: X Song Pack path will fail this
             if (count_main_color_clears == 1) sss_state = sss_draw_shaders.contains(ps) ? SSSState_Setup : SSSState_Skipped;
             break;
@@ -10070,7 +10071,7 @@ namespace RenderTracker // partial
       // }
 
       // is_drawn_npr_contour
-      if (ps == ShaderHashesLists::NPRContour0 || ps == ShaderHashesLists::NPRContour1)
+      if (ps == ShaderHashesLists::NPRContourEdgesNonSSS || ps == ShaderHashesLists::NPRContourEdgesSSS)
       {
          ASSERT_MSG(!is_drawn_npr_contour, "RenderTracker: Unexpected, is_drawn_npr_contour already true!");
          is_drawn_npr_contour = true;
@@ -10080,7 +10081,7 @@ namespace RenderTracker // partial
       [[unlikely]] if (!res_main_depth)
       {
          // NPR route via Contour0 setup/resolve
-         if (/*ps_prev == 0xD3B7A039 && */ps == 0x86E4A609) // prev is setup, current is resolve
+         if (/*ps_prev == ShaderHashesLists::NPRContourEdgesNonSSS && */ps == ShaderHashesLists::NPRContourResolve) // prev is setup, current is resolve
          {
             // SRV10 is depth
             ComPtr<ID3D11ShaderResourceView> srv10;
