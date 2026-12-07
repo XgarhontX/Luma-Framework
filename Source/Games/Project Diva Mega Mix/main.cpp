@@ -1129,13 +1129,38 @@ namespace MemoryHack
       LogMessage(3, std::format("MemoryHack::HookDetour(): {} at {:p} to {:p}", name, *orig, detour).c_str());
       LONG error = DetourTransactionBegin();
       if (error != NO_ERROR) return false;
-      error = DetourUpdateThread(GetCurrentThread());
+      error = DetourUpdateThread(GetCurrentThread()); // should be main
       if (error != NO_ERROR) return false;
       error = DetourAttach(orig, detour);
       if (error != NO_ERROR) return false;
       error = DetourTransactionCommit();
       if (error != NO_ERROR) return false;
 
+      return true;
+   }
+
+   bool IsExpectedBytesForLoop(void* addr, const byte* expected_bytes, const size_t size)
+   {
+      if (!addr) return false;
+      
+      for (size_t i = 0; i < size; i++)
+         if (static_cast<byte*>(addr)[i] != expected_bytes[i])
+            return false;
+      
+      return true;
+   }
+
+   bool PatchBytesMemcpy(void* addr, const byte* bytes, size_t size, const bool is_flush)
+   {
+      if (!addr) return false;
+      
+      DWORD oldProtect;
+      VirtualProtect(addr, size, PAGE_EXECUTE_READWRITE, &oldProtect);
+      memcpy(addr, bytes, size);
+      VirtualProtect(addr, size, oldProtect, &oldProtect);
+      
+      if (is_flush) FlushInstructionCache(GetCurrentProcess(), addr, size);
+      
       return true;
    }
    
@@ -2360,11 +2385,11 @@ namespace Camera
 
       void Copy4x4(float* mat_out, float* mat_in)
       {
-         std::memcpy(mat_out, mat_in, sizeof(float) * 16);
+         memcpy(mat_out, mat_in, sizeof(float) * 16);
       }
       void Copy4x3(float* mat_out, float* mat_in)
       {
-         std::memcpy(mat_out, mat_in, sizeof(float) * 12);
+         memcpy(mat_out, mat_in, sizeof(float) * 12);
       }
    }
 
@@ -2550,13 +2575,13 @@ namespace HighFPS
       if (has_display_commander && has_high_frame_rate_mod) MessageBoxA(nullptr, "Both HighFrameRate and DisplayCommander are present.\n\nPlease remove one to avoid conflicts.", "Luma", MB_ICONERROR | MB_OK);
    }
 
-   //must be per frame update/patch as the game forces and reset to 60
+   // TODO: noop write so that we dont need update loop
    void Patch()
    {
       if (!enabled || !IsReady()) return;
       uint32_t target = static_cast<uint32_t>(limit);
       if (menu_clamp && MemoryHack::IsMenu()) target = 60u;
-      *MemoryHack::ptr_puiGameLimit() = target; //no need for VirtualProtect
+      *MemoryHack::ptr_puiGameLimit() = target;
    }
 
    void Unpatch()
@@ -7123,72 +7148,37 @@ namespace LUTBiasCached // TODO: rename, this is no longer cache, but calculatin
       bool patched = false;
 
       // 1404a42aa 44 39 a3 88 11 00 00  CMP dword ptr [RBX + 0x1188],R12D "if (!update_lut) JMP skip "
-      constexpr auto cmp_addr = MemoryHack::base_game + 0x04A42AA;
-      constexpr std::array<uint8_t, 7> cmp_old = { 0x44, 0x39, 0xA3, 0x88, 0x11, 0x00, 0x00 };
-      constexpr std::array<uint8_t, 7> cmp_new = { 0x45, 0x39, 0xE4, 0x90, 0x90, 0x90, 0x90 }; 
+      constexpr uintptr_t cmp_addr = MemoryHack::base_game + 0x04A42AA;
+      constexpr byte cmp_old[7] = { 0x44, 0x39, 0xA3, 0x88, 0x11, 0x00, 0x00 };
+      constexpr byte cmp_new[7] = { 0x45, 0x39, 0xE4, 0x90, 0x90, 0x90, 0x90 };
+
+      void FirstTime()
+      {
+         LogMessage(3, std::format("LUTBiasCached: Patching LUTBiasCached at {:X}", cmp_addr).c_str());
+         if (!MemoryHack::IsExpectedBytesForLoop(reinterpret_cast<void*>(cmp_addr), &cmp_old[0], sizeof(cmp_old)))
+         {
+            MessageBoxA(nullptr, std::format("Fatal! LUTBiasCached:\nUnexpected bytes at {:X}!", cmp_addr).c_str(), "Luma", MB_ICONERROR);
+            std::exit(EXIT_FAILURE);
+         }
+      }
       
       void Patch()
       {
          [[likely]] if (patched) return;
          patched = true;
 
-         // // replace: consume update_lut token
-         // {
-         //    // 1404a444d    4c 89 a3 88 11 00 00       MOV    qword ptr [RBX + 0x1188],R12
-         //    auto addr = MemoryHack::base_game + 0x04A444D;
-         //
-         //    // virtual protect for write
-         //    DWORD old_protect;
-         //    VirtualProtect(reinterpret_cast<LPVOID>(addr), 7, PAGE_EXECUTE_READWRITE, &old_protect);
-         //
-         //    constexpr std::array<uint8_t, 7> old_bytes = { 0x4C, 0x89, 0xA3, 0x88, 0x11, 0x00, 0x00 };
-         //    bool is_correct = std::memcmp(reinterpret_cast<void*>(addr), old_bytes.data(), old_bytes.size()) == 0;
-         //    if (!is_correct)
-         //    {
-         //       LogMessage(0, "FATAL: LUTBiasCached: update_lut token bytes are not correct, skipping patch.");
-         //       std::exit(EXIT_FAILURE);
-         //    }
-         //
-         //    // noop
-         //    constexpr std::array<uint8_t, 7> new_bytes = {  0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
-         //    auto cs = std::memcpy(reinterpret_cast<void*>(addr), new_bytes.data(), new_bytes.size());
-         //
-         //    // virtual protect
-         //    DWORD temp;
-         //    VirtualProtect(reinterpret_cast<LPVOID>(addr), 7, old_protect, &temp);
-         // }
+         // // replace: consume update_lut token (1404a444d, 4c 89 a3 88 11 00 00, MOV qword ptr [RBX + 0x1188],R12)
          
-         static bool is_first = true;
-         if (is_first) LogMessage(3, std::format("LUTBiasCached: Patching LUTBiasCached at {:X}", cmp_addr).c_str());
-         
-         // VirtualProtect
-         DWORD old_protect; VirtualProtect(reinterpret_cast<LPVOID>(cmp_addr), 7, PAGE_EXECUTE_READWRITE, &old_protect);
-
-         // expected
-         bool is_correct = !is_first || std::memcmp(reinterpret_cast<void*>(cmp_addr), cmp_old.data(), cmp_old.size()) == 0;
-         if (!is_correct)
-         {
-            MessageBoxA(nullptr, "FATAL! LUTBiasCached failed hack.", "Luma", MB_ICONERROR);
-            std::exit(EXIT_FAILURE);
-         }
-
          // replace 45 39 E4 90 90 90 90 (CMP R12D, R12D, always true so JZ next (jump to consume token) (should also stop lut_texture[2] index flipflop)
-         auto cs = std::memcpy(reinterpret_cast<void*>(cmp_addr), cmp_new.data(), cmp_new.size());
-
-         // VirtualProtect
-         DWORD temp; VirtualProtect(reinterpret_cast<LPVOID>(cmp_addr), 7, old_protect, &temp);
-
-         is_first = false;
+         MemoryHack::PatchBytesMemcpy(reinterpret_cast<void*>(cmp_addr), &cmp_new[0], sizeof(cmp_new), true);
       }
 
       void Unpatch()
       {
          [[likely]] if (!patched) return;
          patched = false;
-
-         DWORD old_protect; VirtualProtect(reinterpret_cast<LPVOID>(cmp_addr), 7, PAGE_EXECUTE_READWRITE, &old_protect);
-         auto cs = std::memcpy(reinterpret_cast<void*>(cmp_addr), cmp_old.data(), cmp_old.size());
-         DWORD temp; VirtualProtect(reinterpret_cast<LPVOID>(cmp_addr), 7, old_protect, &temp);
+         
+         MemoryHack::PatchBytesMemcpy(reinterpret_cast<void*>(cmp_addr), &cmp_old[0], sizeof(cmp_old), true);
       }
    }
    
@@ -7238,7 +7228,8 @@ namespace LUTBiasCached // TODO: rename, this is no longer cache, but calculatin
    void OnDLLMainLate(DWORD ul_reason_for_call)
    {
       if (ul_reason_for_call != DLL_PROCESS_ATTACH) return;
-
+      
+      Patch::FirstTime();
       Patch::Patch();
    }
 
@@ -9714,23 +9705,15 @@ namespace DrawModeHandler // inspired by RenderWhilePaused https://gamebanana.co
    {
       // 14049c3cf 41 89 87 e4 04 00 00  MOV dword ptr [R15 + DAT_000004e4],EAX (move desired mode to rndr::Render::Data + 0x09D8)
       // (RenderWhilePaused doesn't change this... idk where it hooks)
-      constexpr uint8_t orig[7] = { 0x41, 0x89, 0x87, 0xe4, 0x04, 0x00, 0x00 };
-      constexpr uint8_t noop[7] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+      constexpr byte orig[7] = { 0x41, 0x89, 0x87, 0xe4, 0x04, 0x00, 0x00 };
+      constexpr byte noop[7] = { 0x90, 0x90, 0x90, 0x90, 0x90, 0x90, 0x90 };
+      constexpr uintptr_t addr = MemoryHack::base_game + 0x049c3cf;
       bool patch_applied = false;
 
       void FirstTime()
       {
-         // VirtualProtect
-         DWORD oldProtect;
-         auto result = VirtualProtect(reinterpret_cast<void*>(0x14049c3cf), sizeof(orig), PAGE_EXECUTE_READWRITE, &oldProtect);
-         if (!result)
-         {
-            MessageBoxA(nullptr, "FATAL! DrawModeHandler:\nFailed to VirtualProtect()!", "Luma", MB_ICONERROR);
-            std::exit(EXIT_FAILURE);
-         }
-
          // verify
-         if (memcmp(reinterpret_cast<void*>(0x14049c3cf), orig, sizeof(orig)) != 0)
+         if (!MemoryHack::IsExpectedBytesForLoop(reinterpret_cast<void*>(addr), &orig[0], sizeof(orig)) != 0)
          {
             MessageBoxA(nullptr, "FATAL! DrawModeHandler:\nUnexpected bytes at patch location!", "Luma", MB_ICONERROR);
             std::exit(EXIT_FAILURE);
@@ -9744,7 +9727,7 @@ namespace DrawModeHandler // inspired by RenderWhilePaused https://gamebanana.co
          {
             if (patch_applied)
             {
-               memcpy(reinterpret_cast<void*>(0x14049c3cf), orig, sizeof(orig));
+               MemoryHack::PatchBytesMemcpy(reinterpret_cast<void*>(addr), &orig[0], sizeof(orig), true);
                patch_applied = false;
             }
             return;
@@ -9753,7 +9736,7 @@ namespace DrawModeHandler // inspired by RenderWhilePaused https://gamebanana.co
          // patch
          if (!patch_applied)
          {
-            memcpy(reinterpret_cast<void*>(0x14049c3cf), noop, sizeof(noop));
+            MemoryHack::PatchBytesMemcpy(reinterpret_cast<void*>(addr), &noop[0], sizeof(noop), true);
             patch_applied = true;
          }
          
@@ -9876,7 +9859,7 @@ namespace ExactResolution
       // 1404a20ca    74 05    JZ   LAB_1404a20d1 (if not ssaa mode, force multiple of 16) 
       constexpr byte orig[] = { 0x74, 0x05 }; 
       constexpr byte patch[] = { 0x90, 0x90 }; // noop
-      constexpr uintptr_t location = MemoryHack::base_game + 0x04a20ca;
+      constexpr uintptr_t addr = MemoryHack::base_game + 0x04a20ca;
       
       void Apply(bool is_apply)
       {
@@ -9886,23 +9869,17 @@ namespace ExactResolution
          if (!is_apply && state == Unpatched) return;
 
          // log
-         LogMessage(3, std::format("ExactResolution: {} at {:#X}", is_apply ? "Patching" : "Unpatching", location).c_str());
+         LogMessage(3, std::format("ExactResolution: {} at {:#X}", is_apply ? "Patching" : "Unpatching", addr).c_str());
 
          // apply if changed
-         DWORD old_protect; VirtualProtect(reinterpret_cast<void*>(location), sizeof(orig), PAGE_EXECUTE_READWRITE, &old_protect);
-
-         memcpy(reinterpret_cast<void*>(location), is_apply ? patch : orig, sizeof(orig));
+         MemoryHack::PatchBytesMemcpy(reinterpret_cast<void*>(addr), is_apply ? &patch[0] : &orig[0], sizeof(orig), true);
          state = is_apply ? Patched : Unpatched;
-
-         DWORD temp; VirtualProtect(reinterpret_cast<void*>(location), sizeof(orig), old_protect, &temp);
       }
       
       void FirstTime()
       {
          // check bytes
-         DWORD old_protect; VirtualProtect(reinterpret_cast<void*>(0x1404a20ca), sizeof(orig), PAGE_EXECUTE_READWRITE, &old_protect);
-         if (memcmp(reinterpret_cast<void*>(0x1404a20ca), orig, sizeof(orig)) != 0) state = Error;
-         DWORD temp; VirtualProtect(reinterpret_cast<void*>(0x1404a20ca), sizeof(orig), old_protect, &temp);
+         if (!MemoryHack::IsExpectedBytesForLoop(reinterpret_cast<void*>(addr), &orig[0], sizeof(orig))) state = Error;
 
          // apply if user enabled
          if (state != Error && apply_on_launch) Apply(true);
