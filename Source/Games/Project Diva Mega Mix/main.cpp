@@ -4770,7 +4770,7 @@ namespace XeGTAO // partial
       ThreadCount::Reset();
    }
 
-   bool TrySetFromViews(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data, uint32_t ps)
+   bool TrySetFromViews(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data, uint32_t ps, uint32_t vs)
    {
       // update FoundResource?
       if (!FoundResource::IsSizeValid())
@@ -4788,6 +4788,16 @@ namespace XeGTAO // partial
          // gatekeep: not relevant
          if (!RenderTracker::IsMainColorBeingOrHasBeenDrawnTo()) return false; // too early
          if (TonemapInfo::GetIsDrawnTonemapOrFinal(cb_luma_global_settings.GameSettings.TonemapInfo)) return false; // too late
+
+         // gatekeep: must be character rendering (spin warmup guarantees setup)
+         constexpr std::array<uint32_t, 4> relevant_vs =
+         {
+            0x163FFFFE, // cloth
+            0x8A058E28, // eye
+            0x392DBD67, // skin
+            0xB826AF2E, // hair
+         };
+         if (!std::ranges::contains(relevant_vs, vs)) return false; // avoid false pos
     
          // get DSV and RTV0 from original draw
          ComPtr<ID3D11DepthStencilView> dsv = nullptr;
@@ -5128,7 +5138,7 @@ namespace XeGTAO // partial
       return true;
    }
 
-   DrawOrDispatchOverrideType OnDrawOrDispatchOverride(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data, uint32_t ps)
+   DrawOrDispatchOverrideType OnDrawOrDispatchOverride(ID3D11Device* native_device, ID3D11DeviceContext* native_device_context, CommandListData& cmd_list_data, DeviceData& device_data, uint32_t ps, uint32_t vs)
    {
       // gatekeep: not enabled
       if (!enabled) return DrawOrDispatchOverrideType::None;
@@ -5151,7 +5161,7 @@ namespace XeGTAO // partial
          [[unlikely]] case Unknown:
          {
             // try set/saving original resources
-            if (TrySetFromViews(native_device, native_device_context, cmd_list_data, device_data, ps))
+            if (TrySetFromViews(native_device, native_device_context, cmd_list_data, device_data, ps, vs))
                state = Ready; //next state
 
             break; 
@@ -10586,7 +10596,7 @@ public:
 
       // XeGTAO ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
 
-      XeGTAO::OnDrawOrDispatchOverride(native_device, native_device_context, cmd_list_data, device_data, ps);
+      XeGTAO::OnDrawOrDispatchOverride(native_device, native_device_context, cmd_list_data, device_data, ps, vs);
 
       // ShadowMap ////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////////
       {
@@ -12965,7 +12975,7 @@ public:
       ImGui::BulletText("JzAzBz");
       ImGui::BulletText("Dolby");
       ImGui::BulletText("NVIDIA");
-      ImGui::BulletText("AMD");
+      ImGui::BulletText("AMD");                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             
       ImGui::BulletText("DICE");
       ImGui::BulletText("Intel");
       ImGui::BulletText("RenderDoc");
